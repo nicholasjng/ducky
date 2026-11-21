@@ -25,9 +25,9 @@ const TypeSpec& lookup_typespec(const std::string& name);
 
 const TypeSpec* typespec_for(duckdb_type type);
 
-// A fixed-size ARRAY of a flat type, nested to any depth (FLOAT[4][3]). Its
-// innermost child vector holds every row's values back to back, so the column
-// is an ndarray of shape (rows, *dims).
+// A fixed-size ARRAY of a flat type, nested to any depth (FLOAT[4][3]).
+// Its innermost child vector holds every row's values back to back.
+// The column is therefore an ndarray of shape (rows, *dims).
 struct ArrayLayout {
     const TypeSpec* leaf = nullptr;
     std::vector<size_t> dims;  // outermost first

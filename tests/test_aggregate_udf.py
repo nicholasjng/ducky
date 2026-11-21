@@ -3,8 +3,6 @@ import pytest
 
 import ducky
 
-# ── helpers ──────────────────────────────────────────────────────────────────
-
 
 class SumAgg:
     def __init__(self):
@@ -79,9 +77,6 @@ class ErrorOnUpdate:
         return 0.0
 
 
-# ── tests ─────────────────────────────────────────────────────────────────────
-
-
 def test_sum_no_group_by(con):
     con.create_aggregate_function("my_sum", SumAgg, parameters=["DOUBLE"], return_type="DOUBLE")
     result: float = con.sql("SELECT my_sum(v) FROM (VALUES (1.0), (2.0), (3.0)) t(v)").fetchitem()
@@ -112,10 +107,10 @@ def test_rmse(con):
 
 
 def test_combine_is_required(con):
-    # DuckDB merges partial states for parallel scans, DISTINCT, window frames
-    # and large GROUP BYs, even single-threaded. Rejecting a class without
-    # combine() at registration beats failing, or answering wrongly, depending
-    # on data size.
+    # DuckDB merges partial states for parallel scans, DISTINCT, window frames and large GROUP BYs.
+    # It does so even single-threaded.
+    # A class without combine() would then fail, or answer wrongly, depending on data size.
+    # Rejecting it at registration beats that.
     with pytest.raises(ducky.Error, match="must define combine"):
         con.create_aggregate_function(
             "no_comb_sum", NoCombineSum, parameters=["DOUBLE"], return_type="DOUBLE"

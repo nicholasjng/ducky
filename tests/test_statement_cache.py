@@ -29,16 +29,15 @@ def test_rebind_after_schema_change(con):
     con.execute("DROP TABLE t")
     con.execute("CREATE TABLE t (a VARCHAR, b INT)")
     con.execute("INSERT INTO t VALUES ('x', 2)")
-    # Same query text, new plan: both the rows and the schema must reflect
-    # the recreated table.
+    # Same query text, new plan: both the rows and the schema must reflect the recreated table.
     result = con.sql("SELECT * FROM t")
     assert result.columns == ["a", "b"]
     assert result.fetchall() == [("x", 2)]
 
 
 def test_set_invalidates_settings_dependent_plans(con):
-    # The optimizer folds current_setting() into the plan, and DuckDB does not
-    # rebind prepared statements on SET, so SET must flush the cache.
+    # The optimizer folds current_setting() into the plan.
+    # DuckDB does not rebind prepared statements on SET, so SET must flush the cache.
     query = "SELECT current_setting('enable_profiling')"
     assert con.execute(query).fetchitem() is None
     con.execute("SET enable_profiling='no_output'")
@@ -96,9 +95,9 @@ def test_close_with_populated_cache(con):
 
 
 def test_concurrent_eviction_keeps_cache_consistent(con):
-    # Evicting destroys a statement with the GIL released, so other threads
-    # filling the cache must not see it half-updated. DuckDB refusing overlapping
-    # queries on one connection is fine here.
+    # Evicting destroys a statement with the GIL released.
+    # Other threads filling the cache must not see it half-updated.
+    # DuckDB refusing overlapping queries on one connection is fine here.
     errors = []
 
     def worker(base):

@@ -128,9 +128,9 @@ class Tensor:
 class Category:
     """A categorical field, materialised as ``(n,)`` integer codes.
 
-    Codes index the field's categories: the given ones, else an ENUM's labels,
-    else the train fold's distinct values in sorted order. NULLs and values
-    outside the categories become -1.
+    Codes index the field's categories.
+    Categories are those given, else an ENUM's labels, else the train fold's sorted distinct values.
+    NULLs and values outside the categories become -1.
     """
 
     expr: str
@@ -156,11 +156,10 @@ Field = Vector | Matrix | Tensor | Category
 class Split:
     """Reproducible named-fold fractions, optionally grouped or stratified.
 
-    Without ``group`` or ``stratify``, each row lands in a fold by the hash of
-    its identity. With either, rows are ranked in a seeded hash order and each
-    fold takes its exact share of the ranking: with ``group``, all rows of a
-    group stay in one fold and fractions count groups; with ``stratify``, each
-    fold keeps every stratum's share of rows (or groups).
+    Without ``group`` or ``stratify``, each row lands in a fold by the hash of its identity.
+    With either, rows are ranked in a seeded hash order and each fold takes its exact share.
+    With ``group``, all rows of a group stay in one fold, and fractions count groups.
+    With ``stratify``, each fold keeps every stratum's share of rows, or of groups.
     """
 
     fractions: dict[str, float] = field(default_factory=lambda: {"train": 0.8, "val": 0.2})
@@ -190,7 +189,10 @@ def vector(expr: str, *, dtype: DTypeLike = "f32", standardize: bool = False) ->
 
 
 def tensor(expr: str, shape: int | tuple[int, ...], *, dtype: DTypeLike = "f32") -> Tensor:
-    """Shorthand for :class:`Tensor`. An int ``shape`` is a 1-D embedding size."""
+    """Shorthand for :class:`Tensor`.
+
+    An int ``shape`` is a 1-D embedding size.
+    """
     dims = (shape,) if isinstance(shape, int) else tuple(shape)
     if not dims or not all(isinstance(d, int) and d > 0 for d in dims):
         raise ValueError(f"tensor shape must be one or more positive ints; got {shape!r}")
@@ -203,7 +205,10 @@ _CODE_DTYPES = ("i8", "i16", "i32", "i64")
 def category(
     expr: str, categories: Iterable[Any] | None = None, *, dtype: DTypeLike = "i64"
 ) -> Category:
-    """Shorthand for :class:`Category`. ``categories`` fixes the codes' order."""
+    """Shorthand for :class:`Category`.
+
+    ``categories`` fixes the codes' order.
+    """
     code_dtype = _canonical_dtype(dtype)
     if code_dtype not in _CODE_DTYPES:
         raise ValueError(
@@ -234,11 +239,10 @@ def split(
 ) -> Split:
     """Build a split from a train fraction or named fractions summing to 1.
 
-    ``group`` is a SQL expression whose value keeps rows together: every row
-    with the same value lands in the same fold. ``stratify`` is a SQL
-    expression, usually the label, whose value distribution each fold keeps.
-    With both, every group must have a single ``stratify`` value. NULL is one
-    group or stratum like any other value.
+    ``group`` is a SQL expression: rows with the same value land in the same fold.
+    ``stratify`` is a SQL expression, usually the label, whose distribution each fold keeps.
+    With both, every group must have a single ``stratify`` value.
+    NULL is one group or stratum like any other value.
     """
     if group is not None and not group.strip():
         raise ValueError("group must be a non-empty SQL expression")
@@ -274,7 +278,6 @@ class AbstractArray(Protocol):
 
 
 def _to_backend(arr: Any, backend: Backend, device: Any) -> Any:
-    """Move one NumPy array to ``backend``."""
     if backend == "numpy":
         return arr
     if backend == "mlx":
@@ -305,7 +308,10 @@ def _gather(arr: Any, idx: Any, backend: Backend) -> Any:
 
 @dataclass
 class Fold[ArrayT: AbstractArray]:
-    """Named arrays for one split. ``fold.Xy`` returns ``(fold.X, fold.y)``."""
+    """Named arrays for one split.
+
+    ``fold.Xy`` returns ``(fold.X, fold.y)``.
+    """
 
     backend: Backend
     _fields: dict[str, ArrayT]
@@ -334,7 +340,10 @@ class Fold[ArrayT: AbstractArray]:
         raise AttributeError(name)
 
     def tensors(self) -> tuple[ArrayT, ArrayT]:
-        """Return ``(self["X"], self["y"])``. Raises if either field is missing."""
+        """Return ``(self["X"], self["y"])``.
+
+        Raises if either field is missing.
+        """
         try:
             return self._fields["X"], self._fields["y"]
         except KeyError as exc:
@@ -473,18 +482,16 @@ def _row_id_expr(key: str | None) -> str:
 
 def _bucket_expr(row_id: str, split_spec: Split, key: str | None) -> str:
     """Hash a row's identity (from ``_row_id_expr``) into its fold bucket."""
-    # The seed is a second hash input: added to a row number, it would only
-    # shift the same split by `seed` rows.
+    # Added to a row number, the seed would only shift the same split by `seed` rows.
     return f"(hash({row_id}, {split_spec.seed}) % {_N_BUCKETS})"
 
 
 def _ranked_split_sql(source_sql: str, split_spec: Split, key: str | None) -> str:
-    """Select ``source_sql`` with a ``_bucket`` from ranking units within strata.
+    """A hash per row gives each fold only roughly its share, and cannot keep a group together.
 
-    A unit is a group, or a row without ``group``. Units are ordered by a seeded
-    hash within each stratum, and unit ``r`` of ``n`` gets bucket
-    ``floor((r - 0.5) * N / n)``: each fold's bucket range then takes its share
-    of every stratum's units, rounded to the nearest unit.
+    Ranking units (groups, or rows without ``group``) within each stratum fixes both.
+    Unit ``r`` of ``n`` gets bucket ``floor((r - 0.5) * N / n)``.
+    A fold's bucket range then holds its share of every stratum, rounded to the nearest unit.
     """
     unit = f"({split_spec.group})" if split_spec.group is not None else _row_id_expr(key)
     stratum = f"({split_spec.stratify})" if split_spec.stratify is not None else "NULL"
@@ -495,9 +502,9 @@ def _ranked_split_sql(source_sql: str, split_spec: Split, key: str | None) -> st
     n_units = "max(__ducky_rank) OVER (PARTITION BY __ducky_stratum)"
     bucket = f"CAST(floor((__ducky_rank - 0.5) * {_N_BUCKETS} / {n_units}) AS BIGINT)"
     if split_spec.group is not None and split_spec.stratify is not None:
-        # A group with several strata would be ranked once per stratum and could
-        # straddle folds. The check sits in the bucket expression because DuckDB
-        # drops columns nothing reads. count(DISTINCT) skips NULL, so add it back.
+        # A group with several strata would be ranked once per stratum and could straddle folds.
+        # The check sits in the bucket expression because DuckDB drops columns nothing reads.
+        # count(DISTINCT) skips NULL, so add it back.
         w = "OVER (PARTITION BY __ducky_unit)"
         n_strata = f"count(DISTINCT __ducky_stratum) {w} + max((__ducky_stratum IS NULL)::INT) {w}"
         message = _quote_literal(
@@ -536,8 +543,7 @@ def _resolve_categories(
 ) -> tuple[dict[str, Field], dict[str, list[Any]]]:
     """Replace category fields by vectors of their codes, and find their categories.
 
-    ``ctes`` define a table ``raw`` of the source's rows, of which ``train``
-    selects the train fold.
+    ``ctes`` define a table ``raw`` of the source's rows, of which ``train`` selects the train fold.
     """
     wanted = {name: spec for name, spec in fields.items() if isinstance(spec, Category)}
     if not wanted:
@@ -555,8 +561,8 @@ def _resolve_categories(
         else:
             learn.append(name)
     if given:
-        # Values match by their text, so DuckDB writes the given categories as it
-        # writes the field's values (true, 1.0), and one it can't represent raises.
+        # Values match by text, so DuckDB writes the categories as it writes values (true, 1.0).
+        # A category it can't represent as the field's type raises.
         exprs = ", ".join(f"{wanted[n].expr} AS _g{i}" for i, n in enumerate(given))
         typeofs = ", ".join(f"typeof(s._g{i})" for i in range(len(given)))
         sql_types = con.sql(
@@ -624,9 +630,8 @@ def _select_item(alias: str, spec: Column, mean: str | None = None, std: str | N
     assert not isinstance(spec, Category), "resolved by _resolve_categories"
     expr = spec.expr
     if mean is not None and std is not None:
-        # A constant column (std = 0) yields 0, sklearn's StandardScaler
-        # convention, rather than a division by zero whose NULL would surface as
-        # garbage in the dense arrays.
+        # A constant column (std = 0) yields 0, sklearn's StandardScaler convention.
+        # Dividing by zero would give NULL, which surfaces as garbage in the dense arrays.
         expr = f"({expr} - {mean}) / coalesce(nullif({std}, 0), 1)"
     sql_type = _DUCKDB_DTYPES[spec.dtype]
     if isinstance(spec, Tensor):
@@ -825,11 +830,11 @@ def dataset(
 ) -> Dataset[Any]:
     """Load a DuckDB-readable source into split NumPy, JAX, Torch, or MLX arrays.
 
-    ``fields`` maps names to vectors, matrices, or tensors. ``columns`` and
-    ``target`` provide the ``X``/``y`` shorthand. Standardization, and the
-    categories of category fields that need to learn them, use only the train
-    fold. ``key`` is a SQL expression identifying each row, which assigns
-    it to its fold. Without one, a row's position in the scan does.
+    ``fields`` maps names to vectors, matrices, or tensors.
+    ``columns`` and ``target`` provide the ``X``/``y`` shorthand.
+    Standardization, and category fields that learn their categories, use only the train fold.
+    ``key`` is a SQL expression identifying each row, which assigns it to its fold.
+    Without one, a row's position in the scan does.
     """
     if backend not in _BACKENDS:
         raise ValueError(f"unknown backend {backend!r}; supported backends: {list(_BACKENDS)}")
@@ -852,15 +857,14 @@ def dataset(
             field_specs,
         )
         sql, ranges = _compile_sql(source, resolved, drop_nulls, split, key)
-        # Columns of a one-dtype matrix are written side by side into its array.
+        # A one-dtype matrix is filled in place, which skips stacking its columns.
         groups = {
             name: [f"{name}__{c}" for c in spec.columns]
             for name, spec in resolved.items()
             if isinstance(spec, Matrix) and len({f.dtype for f in spec.columns.values()}) == 1
         }
         bounds = [ranges[0][1], *(hi for _, _, hi in ranges)]
-        # Each chunk's rows are copied once, into the arrays of their fold:
-        # nothing full-size is stacked or gathered afterwards.
+        # Routing rows to their fold during the drain avoids full-size stack and gather copies.
         parts = con.sql(sql).to_numpy_folds("_bucket", bounds, groups)
     finally:
         if own_connection:
@@ -879,8 +883,7 @@ def dataset(
                 arr = arrays.pop(field_name)
             fold_fields[field_name] = _to_backend(arr, backend, device)
         folds[name] = Fold(backend=backend, _fields=fold_fields)
-    # avg()/stddev_pop() over an empty train fold return NULL, which the
-    # standardization would treat as a constant column instead of an empty fold.
+    # An empty train fold yields NULL statistics, which would pass for a constant column.
     if (
         any(spec.standardize for _, _, spec in _iter_field_columns(field_specs))
         and folds["train"].n_rows == 0

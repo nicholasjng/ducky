@@ -28,8 +28,7 @@ struct PyTypes {
     nb::object decimal_ctx;     // decimal.Context(prec=40)
     nb::type_object uuid;       // uuid.UUID
     nb::object int_from_bytes;  // int.from_bytes
-    // ±infinity dates and timestamps map to the representable extremes, as in
-    // duckdb-python.
+    // ±infinity dates and timestamps map to the representable extremes, as in duckdb-python.
     nb::object date_min, date_max;
     nb::object datetime_min, datetime_max;
     nb::object datetime_min_utc, datetime_max_utc;
@@ -89,8 +88,8 @@ int64_t floor_div(int64_t a, int64_t b) {
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
 
-// Finite dates outside Python's range raise ValueError, while ±infinity maps to
-// date.min and date.max.
+// Finite dates outside Python's range raise ValueError.
+// ±infinity maps to date.min and date.max.
 nb::object date_to_py(int32_t days) {
     if (!duckdb_is_finite_date(duckdb_date{days})) {
         return days > 0 ? py_types().date_max : py_types().date_min;
@@ -99,7 +98,8 @@ nb::object date_to_py(int32_t days) {
     return steal_checked(PyDate_FromDate(s.year, s.month, s.day));
 }
 
-// DuckDB allows 24:00:00, the end of the day; Python's nearest is time.max.
+// DuckDB allows 24:00:00, the end of the day.
+// Python's nearest value is time.max.
 constexpr int64_t kMicrosPerDay = 86400000000LL;
 
 nb::object time_to_py(int64_t micros) {
@@ -158,13 +158,12 @@ nb::object timestamp_ns_to_py(int64_t nanos) {
     if (!duckdb_is_finite_timestamp_ns(duckdb_timestamp_ns{nanos})) {
         return infinite_timestamp(nanos, false);
     }
-    // datetime has microsecond resolution. Rounding towards negative infinity
-    // keeps instants before the epoch from moving forward.
+    // datetime has microsecond resolution.
+    // Rounding towards negative infinity keeps instants before the epoch from moving forward.
     return timestamp_micros_to_py(floor_div(nanos, 1000), false);
 }
 
-// DuckDB flips the high bit of a UUID's int128 so signed ordering matches UUID
-// ordering.
+// DuckDB flips the high bit of a UUID's int128 so signed ordering matches UUID ordering.
 nb::object uuid_to_py(duckdb_hugeint value) {
     uint64_t high = (uint64_t)value.upper ^ (uint64_t(1) << 63);
     nb::object as_int = combine_128(steal_checked(PyLong_FromUnsignedLongLong(high)), value.lower);
@@ -194,8 +193,8 @@ nb::object decimal_to_py(void* data, idx_t row, duckdb_type internal, uint8_t sc
 }
 
 nb::object interval_to_py(duckdb_interval value) {
-    // timedelta approximates one month as 30 days, unlike Arrow, which keeps the
-    // components. PyDelta_FromDSU takes ints, so normalize in 64 bits first.
+    // timedelta approximates one month as 30 days, unlike Arrow, which keeps the components.
+    // PyDelta_FromDSU takes ints, so normalize in 64 bits first.
     int64_t seconds = floor_div(value.micros, 1000000);
     int64_t micros = value.micros - seconds * 1000000;
     int64_t days = (int64_t)value.days + (int64_t)value.months * 30 + floor_div(seconds, 86400);
@@ -219,8 +218,8 @@ idx_t enum_index(void* data, idx_t row, duckdb_type internal) {
     }
 }
 
-// BIT: one byte of padding-bit count, then the bits MSB first. Rendered as a
-// '0'/'1' string, as DuckDB prints it.
+// BIT: one byte of padding-bit count, then the bits MSB first.
+// Rendered as a '0'/'1' string, as DuckDB prints it.
 nb::object bit_to_py(const duckdb_string_t& value) {
     const uint8_t* bytes = (const uint8_t*)duckdb_string_t_data((duckdb_string_t*)&value);
     idx_t length = duckdb_string_t_length(value);
@@ -236,8 +235,8 @@ nb::object bit_to_py(const duckdb_string_t& value) {
     return nb::str(out.data(), out.size());
 }
 
-// BIGNUM: a 3-byte header whose top bit is set for non-negative values, then
-// the big-endian magnitude (bytes inverted for negative values).
+// BIGNUM: a 3-byte header whose top bit is set for non-negative values, then the magnitude.
+// The magnitude is big-endian, with its bytes inverted for negative values.
 nb::object bignum_to_py(const duckdb_string_t& value) {
     const uint8_t* bytes = (const uint8_t*)duckdb_string_t_data((duckdb_string_t*)&value);
     idx_t length = duckdb_string_t_length(value);
@@ -372,8 +371,8 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
             return fields;
         }
         case DUCKDB_TYPE_UNION: {
-            // Physical layout: STRUCT(tag UTINYINT, member_0, member_1, ...), the
-            // tag selecting the member.
+            // Physical layout: STRUCT(tag UTINYINT, member_0, member_1, ...).
+            // The tag selects the member.
             duckdb_vector tags = duckdb_struct_vector_get_child(vector, 0);
             uint8_t tag = ((uint8_t*)duckdb_vector_get_data(tags))[row];
             if (tag >= decoder.children.size()) throw DuckyError("ducky: UNION tag out of range");
@@ -463,8 +462,8 @@ size_t fast_arrow_width(duckdb_type t) {
     }
 }
 
-// Callbacks may run on any thread, with or without the GIL, so they only touch
-// the Result through its cursor lock.
+// Callbacks run on any thread, with or without the GIL, so they touch the Result only under
+// its cursor lock.
 struct ArrowStreamState {
     nb::object owner;                          // keeps the Result alive
     Result* result;                            // borrowed from owner
@@ -548,9 +547,8 @@ void mark_nulls(FastBatch* b, uint8_t*& validity, size_t valid_bytes, uint64_t* 
     }
     idx_t r = 0;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    // DuckDB's mask is LSB-first uint64 words, so on little-endian machines its
-    // bytes are Arrow bitmap bytes. Every chunk but a short last one starts
-    // byte-aligned, so whole bytes copy directly.
+    // DuckDB's mask is LSB-first uint64 words, which on little-endian are Arrow bitmap bytes.
+    // Every chunk but a short last one starts byte-aligned, so whole bytes copy directly.
     if (row_off % 8 == 0) {
         r = sz / 8 * 8;
         std::memcpy(validity + row_off / 8, val, r / 8);
@@ -634,8 +632,7 @@ void build_fast_batch_known_total(ArrowStreamState* state, ArrowArray* out, idx_
 
 // Requires the cursor lock.
 void build_fast_batch(ArrowStreamState* state, ArrowArray* out) {
-    // The remaining count is taken now, under the cursor lock, so rows other
-    // consumers pulled since the capsule was created are accounted for.
+    // Counted under the cursor lock, so rows pulled since the capsule was created are excluded.
     if (std::optional<idx_t> remaining = state->result->remaining_rows_locked()) {
         if (*remaining == 0) return;  // no rows -> emit no batch (out->release stays nullptr)
         build_fast_batch_known_total(state, out, *remaining);
@@ -651,7 +648,6 @@ void build_fast_batch(ArrowStreamState* state, ArrowArray* out) {
     auto b = std::make_unique<FastBatch>(ncols);
     std::vector<uint8_t*> validities(ncols, nullptr);
     for (idx_t c = 0; c < ncols; ++c) {
-        // Concatenate data and validity across chunks.
         size_t width = state->widths[c];
         void* data = b->alloc(total * width);
         b->child_bufs[c] = {nullptr, data};
@@ -673,8 +669,7 @@ void build_fast_batch(ArrowStreamState* state, ArrowArray* out) {
 int stream_get_next(ArrowArrayStream* stream, ArrowArray* out) {
     auto* state = (ArrowStreamState*)stream->private_data;
     out->release = nullptr;  // Arrow signals end-of-stream with a released array.
-    // Nothing below touches Python objects, so the GIL stays released while
-    // DuckDB executes, letting workers running Python callbacks take it.
+    // Nothing below touches Python objects, so workers running Python callbacks can take the GIL.
     release_gil_if_held release;
     try {
         std::unique_lock<std::mutex> lock = state->result->lock_cursor();
@@ -731,7 +726,7 @@ void stream_capsule_destructor(PyObject* capsule) {
 }  // namespace
 
 CellDecoder::CellDecoder(duckdb_logical_type logical) : type(duckdb_get_type_id(logical)) {
-    // Decode a child type, which the C API hands out owned.
+    // The C API hands out child types owned, so each is destroyed once decoded.
     auto add_child = [this](duckdb_logical_type child) {
         try {
             children.emplace_back(child);
@@ -838,8 +833,7 @@ duckdb_data_chunk TakenRows::scan() {
         idx_t size = duckdb_data_chunk_get_size(scratch_);
         remaining_ -= size < remaining_ ? size : remaining_;
         if (size == 0) continue;
-        // The collection keeps constant and dictionary columns compact, but
-        // fetches return rows flat.
+        // Collections keep constant and dictionary columns compact, but fetches return rows flat.
         duckdb_v2_data_chunk_handle chunk = duckdb_data_chunk_get_v2(scratch_);
         idx_t columns = duckdb_data_chunk_get_column_count(scratch_);
         for (idx_t c = 0; c < columns; ++c) {
@@ -854,15 +848,14 @@ duckdb_data_chunk TakenRows::scan() {
 }
 
 Execution::Execution(duckdb_v2_result_handle result, bool streaming) : result_(result) {
-    // A statement without rows runs to its end anyway, since its count and
-    // schema need it. So does one that expands into several, whose result type
-    // is not known yet.
+    // A statement without rows runs to its end anyway, since its count and schema need it.
+    // So does one that expands into several, whose result type is not known yet.
     DUCKDB_V2_RESULT_TYPE type;
     settled_ = streaming &&
                duckdb_v2_result_get_result_type(result, &type, nullptr) == DUCKDB_V2_ERROR_NONE &&
                type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT;
-    // Its workers then run without waiting for each chunk to be taken. Were
-    // it to fail, the result would stream, which reads the same rows.
+    // Its workers then run without waiting for each chunk to be taken.
+    // Were it to fail, the result would stream, which reads the same rows.
     retained_ = !streaming && duckdb_v2_result_retain(result, nullptr) == DUCKDB_V2_ERROR_NONE;
 }
 
@@ -903,8 +896,7 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline) {
             case DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED:
                 throw DuckyError(kInterrupted);
             default:  // WAITING
-                // The step that ends execution reports WAITING, before any
-                // chunk is fetched.
+                // The step that ends execution reports WAITING, before any chunk is fetched.
                 if (retained_ && take_rows()) {
                     settled_ = finished_ = true;
                     break;
@@ -940,7 +932,7 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
     }
     err.check(code, "ducky: Arrow export failed: ");
 
-    // Combine only bit-compatible layouts when permitted.
+    // The fast path copies bytes as they are, so every column's layout must match Arrow's.
     std::vector<size_t> widths(column_count_);
     bool fast = allow_fast && column_count_ > 0;
     for (idx_t c = 0; c < column_count_; ++c) {
@@ -977,13 +969,11 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
 
 Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
     : handle_(std::move(handle)) {
-    // PyDateTimeAPI is static per translation unit, and the *_to_py helpers
-    // call PyDate_FromDate and friends without checking it.
+    // PyDateTimeAPI is static per translation unit, and the *_to_py helpers use it unchecked.
     if (!PyDateTimeAPI) PyDateTime_IMPORT;
     duckdb_v2_result_handle result = execution.result_;
 
-    // A settled result knows its schema, even one that expanded into several
-    // statements.
+    // A settled result knows its schema, even one that expanded into several statements.
     V2Error err;
     duckdb_v2_schema_handle schema_handle = nullptr;
     err.check(duckdb_v2_result_get_schema(result, &schema_handle, err.out()));
@@ -1094,8 +1084,7 @@ duckdb_data_chunk Result::next_query_chunk_locked() {
         V2Error err;
         DUCKDB_V2_ERROR code;
         {
-            // A fetch drives the query's execution, and DuckDB workers running
-            // Python UDFs or Arrow scans need the GIL meanwhile.
+            // A fetch runs the query, whose workers need the GIL for Python UDFs and Arrow scans.
             release_gil_if_held release;
             code = duckdb_v2_result_fetch_chunk(stream_, &chunk, err.out());
         }
@@ -1121,8 +1110,7 @@ duckdb_data_chunk Result::copy_rows(duckdb_data_chunk chunk, idx_t offset, idx_t
     for (idx_t c = 0; c < column_count_; ++c) {
         duckdb_vector source = duckdb_data_chunk_get_vector(chunk, c);
         duckdb_vector target = duckdb_data_chunk_get_vector(out, c);
-        // Whole chunks of fixed-width values copy as bytes, while copy_sel
-        // goes row by row.
+        // Whole chunks of fixed-width values copy as bytes, while copy_sel goes row by row.
         if (size_t width = offset == 0 ? fast_arrow_width(types_[c]) : 0) {
             std::memcpy(duckdb_vector_get_data(target), duckdb_vector_get_data(source),
                         count * width);
@@ -1153,7 +1141,7 @@ duckdb_data_chunk Result::take_chunk_locked() {
             out = chunk_;
             chunk_ = nullptr;
         } else {
-            // Copy out the rows the row cursor buffered but has not returned.
+            // Rows were returned or the chunk is borrowed, so the unreturned rows are copied out.
             out = copy_rows(chunk_, cursor_, chunk_size_ - cursor_);
         }
         release_chunk();
@@ -1252,7 +1240,7 @@ nb::list Result::fetchmany(int64_t size) {
 
 nb::list Result::fetchall() {
     auto lock = lock_cursor();
-    // Pre-size for the known unconsumed materialized rows.
+    // A known row count sizes the list once, so it never regrows.
     std::optional<idx_t> remaining = remaining_rows_locked();
     if (remaining && *remaining > 0) {
         PyObject* list = PyList_New((Py_ssize_t)*remaining);
@@ -1283,8 +1271,7 @@ nb::object Result::fetchitem() {
     if (!ensure_row()) {
         throw DuckyError("ducky: fetchitem() requires exactly 1 row; the result is empty");
     }
-    // Decode then confirm no second row remains. value is materialized, so it
-    // survives the chunk release that the follow-up ensure_row() may trigger.
+    // `value` is materialized, so it survives the chunk release the next ensure_row() may trigger.
     ensure_decoders();
     idx_t row = cursor_++;
     const ColumnCursor& cur = cursors_[0];
@@ -1359,9 +1346,9 @@ NumpyColumnPlan plan_column(duckdb_type tid, duckdb_logical_type logical, const 
     }
 }
 
-// NULLs become NaN in FLOAT and DOUBLE columns. Other dtypes have no
-// missing-value representation, so NULLs raise rather than surface whatever
-// bytes DuckDB left in the slot. Each NULL covers `span` values of `dst`.
+// NULLs become NaN in FLOAT and DOUBLE columns.
+// Other dtypes have no missing value, so NULLs raise rather than surface the slot's stale bytes.
+// Each NULL covers `span` values of `dst`.
 void fill_numpy_nulls(char* dst, uint64_t* validity, idx_t count, size_t span,
                       const NumpyColumnPlan& plan, const std::string& name) {
     if (!validity) return;
@@ -1380,8 +1367,7 @@ void fill_numpy_nulls(char* dst, uint64_t* validity, idx_t count, size_t span,
     }
 }
 
-// A NULL ARRAY, or a NULL inside one, is filled like a NULL value over every
-// value it covers.
+// A NULL ARRAY, or a NULL inside one, is filled like a NULL value over every value it covers.
 void copy_numpy_values(char* dst, duckdb_vector v, idx_t count, const NumpyColumnPlan& plan,
                        const std::string& name) {
     const std::vector<size_t>& dims = plan.array.dims;
@@ -1414,8 +1400,7 @@ bool has_nulls(duckdb_vector v, idx_t count, const ArrayLayout& array) {
 
 nb::object wrap_numpy(const NumpyColumnPlan& p, char* buf, idx_t total, nb::object owner) {
     if (p.struct_view) {
-        // Wrap as a flat uint8 buffer (total * elem_size bytes) and let
-        // numpy reinterpret it as a structured array of `total` items.
+        // nanobind cannot describe structured dtypes, so NumPy reinterprets a flat uint8 buffer.
         size_t byte_shape[1] = {total * p.elem_size};
         nb::ndarray<nb::numpy> raw(buf, 1, byte_shape, owner, nullptr, p.dtype);
         return nb::cast(raw).attr("view")(p.struct_view);
@@ -1443,8 +1428,7 @@ nb::list Result::categories(nb::object key) const {
 
 nb::object Result::fetch_numpy_chunk(bool fill_nulls) {
     require_distinct_names();
-    // Validate every column before pulling, so an unsupported type doesn't
-    // consume (and lose) a chunk.
+    // Validated before pulling, so an unsupported type doesn't consume (and lose) a chunk.
     std::vector<NumpyColumnPlan> plans;
     plans.reserve(column_count_);
     for (idx_t i = 0; i < column_count_; ++i) {
@@ -1486,7 +1470,7 @@ void Result::require_distinct_names() const {
 
 namespace {
 
-// A malloc'ed buffer that grows geometrically, for outputs of unknown size.
+// A fold's row count is unknown until the drain ends, so its buffers grow geometrically.
 struct GrowBuffer {
     char* data = nullptr;
     size_t size = 0, capacity = 0;
@@ -1501,7 +1485,6 @@ struct GrowBuffer {
     }
     ~GrowBuffer() { std::free(data); }
 
-    // Appends `bytes` uninitialized bytes and returns their start.
     char* extend(size_t bytes) {
         if (size + bytes > capacity) {
             size_t grown = std::max({size + bytes, capacity + capacity / 2, (size_t)1 << 16});
@@ -1514,7 +1497,7 @@ struct GrowBuffer {
         size += bytes;
         return out;
     }
-    // Hands the buffer, trimmed to its size, to a capsule that frees it.
+    // Trimmed first: geometric growth leaves up to a third of the buffer unused.
     nb::capsule release(char*& out) {
         if (size > 0 && size < capacity) {
             if (void* trimmed = std::realloc(data, size)) data = (char*)trimmed;
@@ -1528,7 +1511,6 @@ struct GrowBuffer {
     }
 };
 
-// One array of a fold: a column, or scalar columns of one type side by side.
 struct FoldOutput {
     std::string name;
     std::vector<idx_t> columns;
@@ -1558,7 +1540,6 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             plans[c] = plan_column(types_[c], column_types_[c], schema_->names[c]);
     }
 
-    // Grouped columns form one matrix each; the others keep their own array.
     std::vector<bool> grouped(column_count_, false);
     grouped[bucket_column] = true;
     std::vector<FoldOutput> matrices;
@@ -1609,7 +1590,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
 
     auto lock = lock_cursor();
     try {
-        // Each chunk's rows are copied once, into the arrays of their fold.
+        // One pass: each row is copied once, straight into the array of its fold.
         while (true) {
             BorrowedChunk chunk = borrow_chunk_locked();
             if (!chunk.chunk) break;
@@ -1650,7 +1631,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                         copy_numpy_values(dst[whole], v, rows, plans[c], schema_->names[c]);
                         continue;
                     }
-                    // Resolve NULLs in a contiguous copy, then route the rows.
+                    // NULL filling works on contiguous rows, so the rows are routed from a copy.
                     scratch.resize((size_t)rows * size);
                     copy_numpy_values(scratch.data(), v, rows, plans[c], schema_->names[c]);
                     const char* src = scratch.data();
@@ -1670,7 +1651,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                         case 8:
                             DUCKY_ROUTE(uint64_t)
                         default:
-                            // Wide rows (ARRAY, HUGEINT) are never stacked.
+                            // Wide rows (ARRAY, HUGEINT) are never stacked, so width is 1 here.
                             for (idx_t r = 0; r < rows; ++r) {
                                 int32_t k = fold_of[r];
                                 if (k < 0) continue;
@@ -1684,7 +1665,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             for (size_t k = 0; k < folds; ++k) totals[k] += counts[k];
         }
     } catch (const DuckyError& e) {
-        // The drain consumed rows: later fetches must not pass the rest off as all.
+        // The failed drain consumed rows, so later fetches must raise, not return the rest.
         if (error_.empty()) error_ = e.what();
         throw;
     }
@@ -1712,7 +1693,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
 
 nb::object Result::to_numpy(nb::object columns) {
     require_distinct_names();
-    // Validate selected columns and layouts before scanning.
+    // Validated before scanning, so a bad column name or type consumes no rows.
     std::vector<bool> selected(column_count_, true);
     if (!columns.is_none()) {
         if (nb::isinstance<nb::str>(columns)) {
@@ -1736,8 +1717,7 @@ nb::object Result::to_numpy(nb::object columns) {
     }
 
     auto lock = lock_cursor();
-    // A drain that fails half-way consumed rows: later fetches must not pass
-    // the rest off as all of them.
+    // A failed drain consumed rows, so later fetches must raise, not return the rest.
     struct MarkFailed {
         std::string& error;
         int unwinding = std::uncaught_exceptions();
@@ -1748,7 +1728,7 @@ nb::object Result::to_numpy(nb::object columns) {
         }
     } mark_failed{error_};
 
-    // Allocate upfront when the exact remaining row count is known.
+    // A known row count lets each chunk copy straight into the final buffers.
     if (std::optional<idx_t> remaining = remaining_rows_locked()) {
         idx_t total = *remaining;
         std::vector<char*> bufs(column_count_, nullptr);
@@ -1789,7 +1769,7 @@ nb::object Result::to_numpy(nb::object columns) {
         return out;
     }
 
-    // Retain chunks when the total must be discovered first.
+    // The total is unknown until the stream ends, so the chunks are retained to size the buffers.
     ChunkList pulled(*this);
     idx_t total = pulled.total;
 

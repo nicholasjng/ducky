@@ -31,13 +31,19 @@ class DuckDBConfig(TypedDict, total=False):
     """Install extensions on first reference."""
 
     allow_unsigned_extensions: bool
-    """Permit unsigned extensions. This must be set when connecting."""
+    """Permit unsigned extensions.
+
+    This must be set when connecting.
+    """
 
     enable_progress_bar: bool
     """Show a progress bar for long-running queries."""
 
     threads: int
-    """Number of worker threads. ``1`` disables parallelism."""
+    """Number of worker threads.
+
+    ``1`` disables parallelism.
+    """
 
     worker_threads: int
     """Alias of :attr:`threads`."""

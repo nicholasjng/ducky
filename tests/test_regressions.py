@@ -138,8 +138,8 @@ def test_table_udf_blob_with_embedded_nul(con):
 
 
 def test_profile_sink_cycle_is_collectable():
-    # `con` must live only inside make(), since a fixture's would stay reachable
-    # for the whole test, and the cycle below would never collect.
+    # `con` must live only inside make().
+    # A fixture's would stay reachable for the whole test, and the cycle below would never collect.
     def make():
         con = ducky.connect()
 
@@ -242,9 +242,9 @@ def test_appender_columns_multiple_slices_with_masks(con):
     assert x_sum == int(x[mask].sum())
 
 
-# ── Concurrency: blocking DuckDB calls must not hold the GIL ─────────────────
-# Each scenario runs in a child process: a regression deadlocks rather than
-# fails, and the timeout turns that into a test failure.
+# Blocking DuckDB calls must not hold the GIL.
+# Each scenario runs in a child process, since a regression deadlocks rather than fails.
+# The timeout turns that into a test failure.
 
 
 def _run_isolated(subprocess_python, script: str) -> None:
@@ -380,9 +380,6 @@ assert dcon.execute("SELECT sum(a) FROM s").fetchall() == [(6,)]
 print("OK")
 """,
     )
-
-
-# ── Results ──────────────────────────────────────────────────────────────────
 
 
 def test_streaming_runtime_error_raises(con):
@@ -523,9 +520,6 @@ def test_decoding_newer_types(con):
     assert con.sql("SELECT '1'::BIT, NULL").types == ["BIT", "NULL"]
 
 
-# ── Parameters and statements ────────────────────────────────────────────────
-
-
 def test_decimal_and_uuid_parameters(con):
     import decimal
     import uuid
@@ -545,9 +539,6 @@ def test_cached_plans_see_writes(con):
     assert con.sql(q).fetchitem() == 0
     con.execute("INSERT INTO w VALUES (10)")
     assert con.sql(q).fetchitem() == 1  # served from the statement cache
-
-
-# ── UDFs ─────────────────────────────────────────────────────────────────────
 
 
 def test_udf_null_inputs_yield_null(con):
@@ -637,9 +628,6 @@ def test_table_udf_timestamp_ns_overflow_raises(con):
         con.sql("SELECT * FROM far()").fetchall()
 
 
-# ── Appender ─────────────────────────────────────────────────────────────────
-
-
 def test_appender_skips_generated_columns(con):
     np = pytest.importorskip("numpy")
     con.execute("CREATE TABLE g(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 10), c INTEGER)")
@@ -668,9 +656,6 @@ def test_append_arrow_large_batch_with_cast(con):
     with con.appender("ai") as app:
         app.append_arrow(pa.table({"a": pa.array(range(100_000), pa.int64())}))
     assert con.sql("SELECT count(*), sum(a) FROM ai").fetchone() == (100_000, 4999950000)
-
-
-# ── Arrow sources ────────────────────────────────────────────────────────────
 
 
 def test_one_shot_reader_scans_once(con):
@@ -735,8 +720,8 @@ def test_dictionary_and_nested_arrow_columns(con):
 
 
 def test_windows_of_one_large_arrow_batch(con):
-    # Every vector-size window of a single batch reads the right rows, through
-    # operators that consume the scan's vectors as is and ones that copy them.
+    # Every vector-size window of a single batch must read the right rows.
+    # That holds through operators that consume the scan's vectors as is and ones that copy them.
     pa = pytest.importorskip("pyarrow")
     import datetime
     import decimal
@@ -806,9 +791,6 @@ def test_arrow_reader_keeps_current_result(con):
     reader = con.arrow_reader("SELECT * FROM range(10)")
     assert reader.read_all().num_rows == 10
     assert con.fetchall() == [(7,)]
-
-
-# ── Python helpers ───────────────────────────────────────────────────────────
 
 
 def test_progress_bar_and_profile_keep_current_result(con):
@@ -922,8 +904,8 @@ def test_arrow_fast_path_validity_across_misaligned_chunks(con):
 
 
 def test_prepared_order_by_without_insertion_order():
-    # Every query runs as a prepared statement (an EXECUTE in DuckDB), whose ORDER
-    # BY must keep the result ordered when insertion order is not preserved.
+    # Every query runs as a prepared statement (an EXECUTE in DuckDB).
+    # Its ORDER BY must keep the result ordered when insertion order is not preserved.
     con = ducky.connect(threads=4)
     con.execute("CREATE TABLE t AS SELECT (hash(range) % 1000000)::BIGINT a FROM range(3000000)")
     con.execute("SET preserve_insertion_order = false")
@@ -935,8 +917,8 @@ def test_prepared_order_by_without_insertion_order():
 
 
 def test_compact_columns_read_flat_through_every_reader(con):
-    # A materialized result keeps constant and dictionary columns compact, but
-    # every reader must see them flat, including after a partial read.
+    # A materialized result keeps constant and dictionary columns compact.
+    # Every reader must see them flat, including after a partial read.
     pytest.importorskip("pyarrow")
     query = (
         "SELECT 42 AS k, 'const' AS c, NULL::INT AS n, ['a', 'bb'][i % 2 + 1] AS d, "
@@ -965,7 +947,8 @@ def test_failed_to_numpy_does_not_return_the_rest_on_retry(con):
     )
     with pytest.raises(ducky.Error, match="contains NULLs"):
         result.to_numpy()
-    # The failed drain consumed rows; a retry must not pass the rest off as all.
+    # The failed drain consumed rows.
+    # A retry must not pass the rest off as all.
     with pytest.raises(ducky.Error, match="partially consumed"):
         result.to_numpy(["i"])
 

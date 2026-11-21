@@ -7,9 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Generate a compilation database for each build tree. Developer builds can
-# copy theirs to the repository root without letting isolated package builds
-# replace it with paths from a temporary environment.
+# Each build tree gets its own compilation database.
+# Only developer builds that opt in copy theirs to the repository root.
+# Isolated package builds would otherwise replace it with paths from a temporary environment.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE INTERNAL "")
 option(DUCKY_SYNC_COMPILE_COMMANDS
   "Copy compile_commands.json to the source root" OFF)
@@ -28,8 +28,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-# DuckDB is instrumented too, since misused buffers and callbacks that ducky
-# hands it fail inside DuckDB.
+# DuckDB is instrumented too, since buffers and callbacks that ducky misuses fail inside DuckDB.
 option(DUCKY_ASAN "Build with AddressSanitizer" OFF)
 option(DUCKY_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
 option(DUCKY_TSAN "Build with ThreadSanitizer" OFF)
@@ -56,14 +55,14 @@ if(_ducky_sanitize_compile)
   add_compile_options(${_ducky_sanitize_compile})
   add_link_options(${_ducky_sanitize_link})
 endif()
-# DuckDB adds ASan and UBSan to its own Debug builds, which would mix
-# sanitizers whose runtimes the process does not load.
+# DuckDB adds ASan and UBSan to its own Debug builds.
+# That would mix in sanitizers whose runtimes the process does not load.
 set(ENABLE_SANITIZER OFF CACHE BOOL "" FORCE)
 set(ENABLE_UBSAN OFF CACHE BOOL "" FORCE)
 set(ENABLE_THREAD_SANITIZER OFF CACHE BOOL "" FORCE)
 
-# Keep symbol names for profilers and stack traces, at the cost of a larger
-# module. Sanitizer reports need them too.
+# Keep symbol names for profilers and stack traces, at the cost of a larger module.
+# Sanitizer reports need them too.
 option(DUCKY_SYMBOLS "Keep symbol names in the extension module" OFF)
 if((DEFINED ENV{DUCKY_SYMBOLS} OR _ducky_sanitize_compile) AND NOT DUCKY_SYMBOLS)
   set(DUCKY_SYMBOLS ON)
@@ -122,23 +121,22 @@ nanobind_add_module(
 
 target_include_directories(_core PRIVATE ${DUCKDB_DIR}/src/include)
 
-# Link the extensions, plus the HTTP client and loadable-extension support that
-# INSTALL and LOAD need, ahead of DuckDB itself. DuckDB generates a loader that
-# registers them in this order, which is also their load order.
+# The extensions are linked ahead of DuckDB itself.
+# INSTALL and LOAD need the HTTP client and loadable-extension support linked with them.
+# DuckDB generates a loader that registers them in this order, which is also their load order.
 set(DUCKDB_MODULE_BASE_DIR "${DUCKDB_DIR}")
 duckdb_link_extensions(
   _core PRIVATE httplib loadable_extensions ${DUCKDB_STATIC_EXTENSIONS})
 target_link_libraries(_core PRIVATE duckdb_static tsl::robin_map)
 
-# Prevent dllimport annotations when statically linking on Windows, and declare
-# the unstable C API v2, whose shape the DuckDB pin fixes.
+# DUCKDB_STATIC_BUILD prevents dllimport annotations when statically linking on Windows.
+# The other definition declares the unstable C API v2, whose shape the DuckDB pin fixes.
 target_compile_definitions(_core PRIVATE DUCKDB_STATIC_BUILD DUCKDB_V2_API_ALLOW_UNSTABLE=1)
 
-# The statically linked DuckDB would otherwise export its C++ symbols, and the
-# loader would bind another DuckDB in the process (duckdb-python's, say) to
-# ours: macOS coalesces weak definitions across images, Linux unifies
-# STB_GNU_UNIQUE ones. Loadable extensions link their own copy of DuckDB,
-# unless built with EXTENSION_STATIC_BUILD=OFF.
+# The statically linked DuckDB would otherwise export its C++ symbols.
+# The loader would then bind another DuckDB in the process (duckdb-python's, say) to ours.
+# macOS coalesces weak definitions across images, and Linux unifies STB_GNU_UNIQUE ones.
+# Loadable extensions link their own copy of DuckDB, unless built with EXTENSION_STATIC_BUILD=OFF.
 if(APPLE)
   target_link_options(_core PRIVATE "LINKER:-exported_symbol,_PyInit__core")
   # Hidden symbols otherwise lose their names, even without stripping.

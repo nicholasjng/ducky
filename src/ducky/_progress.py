@@ -76,8 +76,7 @@ def _make_bar(desc: str, out: IO[str], use_tqdm: bool) -> _Bar:
     return _AsciiBar(desc, out)
 
 
-# Settings go through con.sql(), which leaves the connection's current result
-# (what con.fetchall() reads) alone.
+# Settings go through con.sql(), which leaves what con.fetchall() reads alone.
 def _bool_setting(con: Connection, name: str) -> bool:
     row = con.sql(f"SELECT current_setting('{name}')").fetchone()
     return bool(row[0]) if row is not None else False

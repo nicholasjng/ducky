@@ -19,8 +19,8 @@ namespace nb = nanobind;
 
 struct ArrowRegistry;
 
-// The state of an async query after a tick. The values are C API v1's pending
-// states, which ducky._aio was written against.
+// The state of an async query after a tick.
+// The values are C API v1's pending states, which ducky._aio was written against.
 enum class PendingState : int { READY = 0, NOT_READY = 1, ERROR = 2, NO_TASKS = 3 };
 
 // Steppable, so ducky._aio can interleave a query with the event loop.
@@ -34,8 +34,7 @@ class PendingResult {
 
     // Releases the GIL, since workers may run Python callbacks.
     PendingState execute_task();
-    // Waits while DuckDB's workers own the remaining tasks, rather than
-    // backing off with sleeps.
+    // Waits while DuckDB's workers own the remaining tasks, rather than backing off with sleeps.
     PendingState execute_tasks(double budget);
     std::string error();
     // Runs the query to READY first, so it is safe to call early.
@@ -88,15 +87,16 @@ class Connection {
 
     duckdb_connection raw_connection() { return open_handle()->connection; }
 
-    // nullptr after close(). Callers hold the reference for the whole call, so
-    // a concurrent close() cannot tear the connection down underneath them.
+    // nullptr after close().
+    // Callers hold it for the whole call, so a concurrent close() cannot tear the connection down.
     std::shared_ptr<DuckDBHandle> handle() const;
     std::shared_ptr<DuckDBHandle> open_handle() const;
 
     // Thread-safe, and a no-op without a query in flight.
     void interrupt();
 
-    // `percentage` is -1.0 until DuckDB has an estimate. Thread-safe.
+    // `percentage` is -1.0 until DuckDB has an estimate.
+    // Thread-safe.
     nb::tuple progress() const;
 
     nb::object get_profiling_info() const;
@@ -134,8 +134,7 @@ class Connection {
                        const std::string& query);
 
         const V2Prepared& get() const { return *stmt_; }
-        // Only after the execution succeeded, so a statement whose execution
-        // threw is destroyed instead of cached.
+        // Only after the execution succeeded, so a statement that threw is destroyed, not cached.
         void retire();
 
        private:
@@ -149,8 +148,8 @@ class Connection {
     std::list<CachedStatement> statement_lru_;
     tsl::robin_map<std::string, std::list<CachedStatement>::iterator> statement_cache_;
 
-    // Never held across DuckDB calls, so close() cannot wait on a query. Read
-    // handle_ only through handle() and open_handle().
+    // Never held across DuckDB calls, so close() cannot wait on a query.
+    // Read handle_ only through handle() and open_handle().
     mutable nb::ft_mutex handle_mu_;
     std::shared_ptr<DuckDBHandle> handle_;
     std::shared_ptr<Result> last_result_;

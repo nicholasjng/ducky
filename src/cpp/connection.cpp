@@ -79,8 +79,7 @@ void py_long_to_int128(nb::handle value, bool is_signed, uint64_t& lo, uint64_t&
         }
     }
 
-    // N-bit two's complement is value mod 2^N, and Python's % already returns
-    // the positive residue for negatives.
+    // N-bit two's complement is value mod 2^N, and Python's % returns the positive residue.
     nb::object wrapped = nb::borrow(value).attr("__mod__")(T.uint128_max_plus_one);
     lo = nb::cast<uint64_t>(wrapped.attr("__and__")(T.mask64));
     hi = nb::cast<uint64_t>(wrapped.attr("__rshift__")(nb::int_(64)));
@@ -100,8 +99,7 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     nb::object parts = value.attr("as_tuple")();
     nb::object exponent = parts.attr("exponent");
     if (!nb::isinstance<nb::int_>(exponent)) return std::nullopt;  // 'n', 'N' or 'F'
-    // Built from the exact digit tuple, since Decimal arithmetic rounds to the
-    // context precision (28 digits by default).
+    // Uses the exact digits, since Decimal arithmetic rounds to the context precision (default 28).
     int64_t exp = nb::cast<int64_t>(exponent);
     std::string digits;
     for (nb::handle d : parts.attr("digits")) digits.push_back((char)('0' + nb::cast<int>(d)));
@@ -123,12 +121,10 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     return duckdb_decimal{(uint8_t)width, (uint8_t)scale, duckdb_hugeint{lo, (int64_t)hi}};
 }
 
-// v2 binds values when a statement executes, so each execution converts its own
-// and none carry over from the previous one.
+// v2 binds values at execution, so each execution converts its own and none carry over.
 class V2Parameters {
    public:
-    // With `planned`, ints and floats convert to the types its plan assumed,
-    // so the execution reuses the plan rather than binding again.
+    // With `planned`, ints and floats convert to the types its plan assumed, so the plan is reused.
     V2Parameters(duckdb_v2_factory_handle factory, nb::handle parameters,
                  const V2Prepared* planned = nullptr);
     ~V2Parameters() {
@@ -145,8 +141,8 @@ class V2Parameters {
     idx_t count() const { return values_.size(); }
 
    private:
-    // `idx` is 1-based. Ints and floats take the type `planned` names when they
-    // fit it, else BIGINT and DOUBLE.
+    // `idx` is 1-based.
+    // Ints and floats take the type `planned` names when they fit it, else BIGINT and DOUBLE.
     duckdb_v2_value_handle convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
     DUCKDB_V2_ERROR convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID planned,
                                 duckdb_v2_value_handle* out, duckdb_v2_error_info_handle* err);
@@ -235,8 +231,7 @@ DUCKDB_V2_ERROR V2Parameters::convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID p
             return duckdb_v2_value_create_hugeint(factory_, &h, out, err);
         }
         default:
-            // BIGINT, an unresolved type, and everything a BIGINT must be cast
-            // into (DECIMAL, DOUBLE, ...).
+            // BIGINT, an unresolved type, and types a BIGINT is cast into (DECIMAL, DOUBLE, ...).
             break;
     }
     return duckdb_v2_value_create_bigint(factory_, v, out, err);
@@ -253,8 +248,7 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
     };
 
     if (value.is_none()) {
-        // Untyped, as duckdb_bind_null binds it, since no type id creates
-        // SQLNULL.
+        // Untyped, as duckdb_bind_null binds it, since no type id creates SQLNULL.
         duckdb_v2_logical_type_handle null_type = nullptr;
         made(duckdb_v2_factory_create_type_from_text(factory_, "NULL", 4, &null_type, err.out()));
         DUCKDB_V2_ERROR code = duckdb_v2_value_create_null(factory_, null_type, &out, err.out());
@@ -359,15 +353,14 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
             duckdb_v2_value_create_decimal(factory_, &h, d->width, d->scale, &out, err.out()));
     }
     if (nb::isinstance(value, T.uuid)) {
-        // UUID.int is the unsigned value, but storage flips its top bit so UUIDs
-        // sort as signed integers.
+        // UUID.int is unsigned, but storage flips its top bit so UUIDs sort as signed integers.
         uint64_t lo = 0, hi = 0;
         py_long_to_int128(value.attr("int"), /*is_signed=*/false, lo, hi);
         duckdb_v2_hugeint_t h{lo, (int64_t)(hi ^ (uint64_t(1) << 63))};
         return made(duckdb_v2_value_create_uuid(factory_, &h, &out, err.out()));
     }
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
-        // A LIST of the elements' common type, as a SQL list literal resolves it.
+        // DuckDB picks the elements' common type, as it does for a SQL list literal.
         std::vector<duckdb_v2_value_handle> children;
         struct Destroy {
             std::vector<duckdb_v2_value_handle>& values;
@@ -391,7 +384,6 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
         return made(code);
     }
     if (nb::isinstance<nb::dict>(value)) {
-        // A STRUCT with the dict's keys as field names.
         std::vector<std::string> names;
         std::vector<duckdb_v2_value_handle> children;
         struct Destroy {
@@ -421,7 +413,7 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
             factory_, empty ? nullptr : name_ptrs.data(), empty ? nullptr : name_lengths.data(),
             empty ? nullptr : children.data(), (idx_t)names.size(), &out, err.out()));
     }
-    // NumPy arrays bind as lists of their elements.
+    // .item() below only unboxes scalars, so an array goes through tolist().
     if (nb::hasattr(value, "tolist") && nb::hasattr(value, "ndim") &&
         nb::cast<int>(value.attr("ndim")) > 0) {
         return convert(value.attr("tolist")(), idx, planned);
@@ -450,8 +442,7 @@ void arrow_stream_capsule_destructor(PyObject* capsule) {
     }
 }
 
-// The result stays open to report the schema, and the handle keeps its
-// connection alive.
+// The result stays open to report the schema, and the handle keeps its connection alive.
 struct CollectedArrow {
     std::shared_ptr<DuckDBHandle> handle;
     duckdb_v2_arrow_result_handle result = nullptr;
@@ -535,8 +526,8 @@ std::vector<ArrowArray> collect_arrow(duckdb_v2_connection_handle con,
                 throw DuckyError(kInterrupted);
             }
             if (PyErr_CheckSignals() != 0) {
-                // Typically KeyboardInterrupt. Its exception stays set while the
-                // query winds down without the GIL, which its workers may need.
+                // Typically KeyboardInterrupt.
+                // It stays set while the query winds down without the GIL, which workers may need.
                 nb::gil_scoped_release release;
                 duckdb_v2_connection_interrupt(con, nullptr);
                 for (;;) {
@@ -594,8 +585,8 @@ class ParsedStatement {
     duckdb_v2_sql_statement_handle stmt_ = nullptr;
 };
 
-// Resurfaces every 10 ms so a Python signal can interrupt the query, which ends
-// as `execution` is destroyed.
+// Resurfaces every 10 ms so a Python signal can interrupt the query.
+// The interrupted query ends as `execution` is destroyed.
 void drive(duckdb_v2_connection_handle con, Execution& execution) {
     for (;;) {
         bool settled;
@@ -633,8 +624,7 @@ void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
     duckdb_v2_result_handle result = nullptr;
     DUCKDB_V2_ERROR code;
     {
-        // Takes the client context lock, which a query running Python
-        // callbacks on another thread may hold while it waits for the GIL.
+        // Takes the client context lock, which another query may hold while it waits for the GIL.
         release_gil_if_held release;
         code = duckdb_v2_statement_execute(con, stmt.get(), nullptr, nullptr, nullptr, 0, &result,
                                            err.out());
@@ -671,9 +661,7 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
     idx_t since_check = 0;
     V2Error err;
     for (nb::handle params : seq) {
-        // Each execution binds only its own values, so a short positional row
-        // or a named dict missing a key fails instead of inheriting the
-        // previous row's.
+        // Each execution binds only its own values, so a short row or a dict missing a key fails.
         duckdb_v2_result_handle result = execute_prepared(con, stmt, params);
         err.check(drain(result, err.out()));
         if (++since_check >= SIGNAL_CHECK_PERIOD) {
@@ -688,8 +676,7 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
 Connection::Connection(const std::string& database, nb::object config) {
     auto handle = std::make_shared<DuckDBHandle>();
 
-    // Iterate via .items() so we accept any read-only Mapping (TypedDict,
-    // MappingProxy, user mappings), not just nb::dict.
+    // .items() accepts any Mapping (TypedDict, MappingProxy, user mappings), not just nb::dict.
     std::vector<std::string> names, values;
     if (!config.is_none()) {
         for (nb::handle item : config.attr("items")()) {
@@ -698,8 +685,7 @@ Connection::Connection(const std::string& database, nb::object config) {
             values.push_back(nb::cast<std::string>(kv[1]));
         }
     }
-    // An instance has no database path to put its spill files next to, as
-    // opening one does.
+    // An instance has no database path to put its spill files next to, as opening one does.
     std::string path = database.empty() ? ":memory:" : database;
     if (path != ":memory:" &&
         std::find(names.begin(), names.end(), "temp_directory") == names.end()) {
@@ -715,9 +701,8 @@ Connection::Connection(const std::string& database, nb::object config) {
         value_lengths.push_back(values[i].size());
     }
 
-    // An instance starts with no database: attach the path as its default, the
-    // way opening it would. ~DuckDBHandle tears down what exists as `handle`
-    // unwinds.
+    // An instance starts with no database, so attach the path as its default, as opening it would.
+    // ~DuckDBHandle tears down what exists as `handle` unwinds.
     std::string failed = "ducky: failed to open '" + database + "': ";
     V2Error err;
     err.check(duckdb_v2_instance_create_with_options(
@@ -762,13 +747,12 @@ void Connection::load_extension(const std::string& name) {
         if (c == '\'') literal.push_back('\'');
         literal.push_back(c);
     }
-    // dlopen and the metadata and signature checks touch the filesystem, so
-    // run_statement releases the GIL during the load.
+    // dlopen and the metadata and signature checks do file I/O, so run_statement releases the GIL.
     run_statement(handle->connection_v2, "LOAD '" + literal + "'",
                   "ducky: failed to load extension '" + name + "': ");
 
-    // LOAD can register functions, types and settings that cached plans predate,
-    // which is why run() flushes for LOAD statements too.
+    // LOAD can register functions, types and settings that cached plans predate.
+    // run() flushes for LOAD statements for the same reason.
     statement_cache_clear();
 }
 
@@ -852,9 +836,10 @@ nb::dict walk_operator(duckdb_v2_query_metrics_node_handle node) {
     return profile_node(std::move(metrics), std::move(children));
 }
 
-// Shaped like v1's profiling info so existing sinks read it unchanged: an empty
-// root whose children are the operator tree and one node per metric group
-// (query, system, io, planner, ...), keyed without the group. None without a plan.
+// Shaped like v1's profiling info so existing sinks read it unchanged.
+// The root is empty, and its children are the operator tree and one node per metric group.
+// Group nodes (query, system, io, planner, ...) are keyed without the group.
+// None without a plan.
 nb::object profile_tree(duckdb_v2_connection_handle con) {
     V2Metrics metrics;
     V2Error err;
@@ -941,7 +926,6 @@ void Connection::set_profile_sink(nb::object sink, int64_t sample, const std::st
 
 void Connection::maybe_emit_profile(duckdb_v2_connection_handle connection,
                                     const std::string& query) {
-    // Fast path: no sink installed.
     if (profile_sink_.is_none()) return;
     int64_t n = profile_counter_++;
     if (n % profile_sample_ != 0) return;
@@ -958,8 +942,7 @@ void Connection::maybe_emit_profile(duckdb_v2_connection_handle connection,
 
 void Connection::register_arrow(const std::string& name, nb::object obj) {
     open_handle();
-    // Keep a strict identifier shape so `SELECT * FROM name` resolves unquoted:
-    // [A-Za-z][A-Za-z0-9_]*.
+    // A strict identifier shape lets `SELECT * FROM name` resolve unquoted: [A-Za-z][A-Za-z0-9_]*.
     if (name.empty()) {
         throw DuckyError("ducky: empty table name");
     }
@@ -996,10 +979,8 @@ void Connection::close() {
         nb::ft_lock_guard lock(handle_mu_);
         handle = std::move(handle_);
     }
-    // A query running on another thread holds its own reference to the handle,
-    // so the connection stays valid until that call returns.
-    // DuckDB clears the interrupt flag when the next query starts, so results
-    // and prepared statements that outlive the Connection are unaffected.
+    // A query on another thread holds its own handle reference, so the connection outlives it.
+    // The next query clears the interrupt flag, so surviving results and statements are unaffected.
     if (handle && handle->connection_v2) {
         duckdb_v2_connection_interrupt(handle->connection_v2, nullptr);
     }
@@ -1010,14 +991,13 @@ void Connection::close() {
         arrow_registry_->sources.clear();
     }
     profile_sink_ = nb::none();
-    // Results, prepared statements and appenders share ownership of the
-    // database, so the last owner closes it.
+    // Results, prepared statements and appenders co-own the database, so the last owner closes it.
 }
 
 int Connection::gc_traverse(visitproc visit, void* arg) const {
     Py_VISIT(profile_sink_.ptr());
-    // The database owns its functions' callables. Only a sole owner of the
-    // database owns them, and only then can gc_clear free them by closing.
+    // The database owns its functions' callables.
+    // Only a sole owner of the database owns them, and only then can gc_clear free them by closing.
     if (owns_database_alone()) {
         for (const nb::object& obj : handle_->py_refs()) Py_VISIT(obj.ptr());
     }
@@ -1031,8 +1011,8 @@ int Connection::gc_traverse(visitproc visit, void* arg) const {
     return 0;
 }
 
-// Whether nothing outside this Connection shares the database. The result of
-// the last execute() holds a reference too, but one the Connection owns.
+// The result of the last execute() shares the database too.
+// The Connection owns that reference, so it must not count as an outside owner.
 bool Connection::owns_database_alone() const {
     if (!handle_) return false;
     long owned = 1 + (last_result_ && last_result_.use_count() == 1 ? 1 : 0);
@@ -1088,8 +1068,7 @@ V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query
                                                    &prepared_, err.out());
     }
     err.check(code);
-    // The parameter types the plan assumed, so executions can pass values of
-    // those types and reuse it.
+    // The parameter types the plan assumed, so executions can pass those types and reuse it.
     duckdb_v2_schema_handle params = nullptr;
     code = duckdb_v2_prepared_statement_get_parameters(prepared_, &params, err.out());
     idx_t n = 0;
@@ -1165,9 +1144,8 @@ std::vector<std::pair<std::string, std::string>> V2Prepared::columns() const {
     return out;
 }
 
-// Writes do not flush the cache: DuckDB re-binds cached plans that read base tables, so
-// they see the new data and statistics. Statements that change settings,
-// schemas or loaded extensions (everything caches_statement rejects) do.
+// Writes don't flush: DuckDB re-binds cached plans on base tables to the new data and statistics.
+// Statements that caches_statement rejects (settings, schema and extension changes) do.
 void Connection::statement_cache_retire(const std::string& query,
                                         std::unique_ptr<V2Prepared> stmt) {
     bool cacheable = caches_statement(stmt->type());
@@ -1175,8 +1153,7 @@ void Connection::statement_cache_retire(const std::string& query,
         statement_cache_checkin(query, std::move(stmt));
         return;
     }
-    // Also taken when close() ran during the execution: never cache statements
-    // of a closed connection.
+    // Also taken when close() ran during the execution, since a closed connection caches nothing.
     if (!cacheable) statement_cache_clear();
 }
 
@@ -1191,8 +1168,8 @@ std::unique_ptr<V2Prepared> Connection::statement_cache_checkout(const std::stri
 
 void Connection::statement_cache_checkin(const std::string& query,
                                          std::unique_ptr<V2Prepared> stmt) {
-    // Destroying a statement releases the GIL, letting another thread use the
-    // cache: unlink entries before destroying their statements.
+    // Destroying a statement releases the GIL, letting another thread use the cache.
+    // Entries are therefore unlinked before their statements are destroyed.
     std::unique_ptr<V2Prepared> replaced;
     auto it = statement_cache_.find(query);
     if (it != statement_cache_.end()) {
@@ -1228,8 +1205,7 @@ void Connection::StatementLease::retire() { con_.statement_cache_retire(query_, 
 
 std::shared_ptr<Result> Connection::run(const std::string& query, nb::object parameters,
                                         bool streaming) {
-    // Held for the whole execution: a concurrent close() must not disconnect
-    // underneath the running query.
+    // Held for the whole execution, so a concurrent close() cannot disconnect under the query.
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     duckdb_v2_connection_handle con = handle->connection_v2;
 
@@ -1237,16 +1213,14 @@ std::shared_ptr<Result> Connection::run(const std::string& query, nb::object par
     Execution execution(execute_prepared(con, stmt.get(), parameters), streaming);
     drive(con, execution);
     stmt.retire();
-    // Skip streaming: its query has not finished, so the profile would reflect
-    // the previous query.
+    // Skip streaming: its query has not finished, so the profile would reflect the previous query.
     if (!streaming) maybe_emit_profile(con, query);
     if (!this->handle()) throw DuckyError("ducky: connection was closed while the query ran");
     return std::make_shared<Result>(execution, std::move(handle));
 }
 
 Connection& Connection::execute(const std::string& query, nb::object parameters, bool streaming) {
-    // Release the result this one replaces first: DuckDB refuses a new query
-    // while a streaming result holds the connection.
+    // Released first: DuckDB refuses a new query while a streaming result holds the connection.
     last_result_.reset();
     last_result_ = run(query, parameters, streaming);
     return *this;
@@ -1310,8 +1284,8 @@ PendingResult::PendingResult(std::unique_ptr<Execution> execution,
     : execution_(std::move(execution)), handle_(std::move(handle)) {}
 
 PendingResult::~PendingResult() {
-    // Cancel an abandoned coroutine. Ending the query waits for workers, which
-    // may need the GIL for Python callbacks.
+    // Cancel an abandoned coroutine.
+    // Ending the query waits for workers, which may need the GIL for Python callbacks.
     if (execution_ && !execution_->settled()) {
         release_gil_if_held release;
         cancel_locked();

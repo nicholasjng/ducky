@@ -1,7 +1,7 @@
 """mew setup file: records which engine ``bench_engine.py`` measured.
 
-mew imports this file for every command, so the engine is imported only in
-``context()``, which ``mew run`` calls once before the first benchmark.
+mew imports this file for every command, so the engine is imported only in ``context()``.
+``mew run`` calls ``context()`` once before the first benchmark.
 """
 
 from __future__ import annotations

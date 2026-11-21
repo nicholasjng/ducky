@@ -29,8 +29,8 @@ void gil_delete(void* ptr) {
 
 struct DefaultSentinel {};
 
-// Builds outside the lock, since init runs Python code that could deadlock with
-// a thread holding it. The loser of a race discards its copy.
+// Builds outside the lock, since init runs Python code that could deadlock with its holder.
+// The loser of a race discards its copy.
 template <typename T, typename Init>
 const T& cached_singleton(std::atomic<T*>& cached, nb::ft_mutex& mu, Init&& init) {
     if (T* p = cached.load()) return *p;
@@ -44,9 +44,8 @@ const T& cached_singleton(std::atomic<T*>& cached, nb::ft_mutex& mu, Init&& init
     return *built;
 }
 
-// For blocking DuckDB calls reachable both from Python and from threads without
-// the GIL (Arrow stream callbacks, say), since DuckDB workers running Python
-// callbacks need the GIL while the caller waits.
+// For blocking DuckDB calls reachable with or without the GIL (Arrow stream callbacks, say).
+// DuckDB workers running Python callbacks need the GIL while the caller waits.
 class release_gil_if_held {
    public:
     release_gil_if_held() : state_(PyGILState_Check() ? PyEval_SaveThread() : nullptr) {}
@@ -60,8 +59,8 @@ class release_gil_if_held {
     PyThreadState* state_;
 };
 
-// Locks `mu`, waiting with the GIL released, so a holder that waits for the
-// GIL (or for DuckDB workers that need it) cannot deadlock with the waiter.
+// Locks `mu`, waiting with the GIL released.
+// Otherwise a holder waiting for the GIL (or for DuckDB workers that need it) would deadlock.
 inline std::unique_lock<std::mutex> lock_releasing_gil(std::mutex& mu) {
     std::unique_lock<std::mutex> lock(mu, std::try_to_lock);
     if (!lock.owns_lock()) {

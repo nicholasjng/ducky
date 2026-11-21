@@ -20,7 +20,10 @@ ProfileSink = Callable[[str, dict[str, Any]], None]
 
 
 class ProfileResult:
-    """Profile captured by :func:`profile`. ``info`` holds the latest tree."""
+    """Profile captured by :func:`profile`.
+
+    ``info`` holds the latest tree.
+    """
 
     __slots__ = ("_con", "info")
 
@@ -45,8 +48,7 @@ class ProfileResult:
         return f"ProfileResult(info={'set' if self.info is not None else 'None'})"
 
 
-# Settings go through con.sql(), which leaves the connection's current result
-# (what con.fetchall() reads) alone.
+# Settings go through con.sql(), which leaves what con.fetchall() reads alone.
 def _current_setting(con: Connection, name: str) -> str | None:
     return con.sql(f"SELECT current_setting('{name}')").fetchitem()
 

@@ -91,8 +91,7 @@ inline const char* statement_type_name(DUCKDB_V2_STATEMENT_TYPE type) {
     }
 }
 
-// Keeps the parameter types its plan assumed, so executions can bind values of
-// those types and reuse the plan.
+// Keeps the parameter types its plan assumed, so executions can bind those types and reuse it.
 class V2Prepared {
    public:
     // `query` must hold exactly one statement.
@@ -107,10 +106,10 @@ class V2Prepared {
     // "1", "2", ... for positional parameters, the name for named ones.
     const std::vector<std::string>& parameter_names() const { return parameter_names_; }
     int64_t parameter_index(const std::string& key) const;
-    // INVALID when unresolved. A value of this type reuses the plan.
+    // INVALID when unresolved.
+    // A value of this type reuses the plan.
     DUCKDB_V2_LOGICAL_TYPE_ID planned_type(const std::string& key) const;
-    // None for a statement that expands into several, whose result is not
-    // known yet.
+    // Empty for a statement that expands into several, whose result is not known yet.
     std::vector<std::pair<std::string, std::string>> columns() const;
 
    private:
@@ -136,7 +135,8 @@ class PreparedStatement {
     void executemany(nb::object seq);
 
     int64_t num_parameters() const;
-    // 1-based, matching DuckDB. A positional parameter's name is its index.
+    // 1-based, matching DuckDB.
+    // A positional parameter's name is its index.
     nb::object parameter_name(int64_t index) const;
 
     // Empty for a statement that expands into several.
@@ -148,8 +148,7 @@ class PreparedStatement {
     void close();
 
    private:
-    // Prepares again if an Arrow source was registered since, which may have
-    // changed the schema its plan read.
+    // Prepares again if an Arrow source was registered since, which may have changed its schema.
     std::unique_lock<std::mutex> lock_valid() const;
 
     // Replaced when the statement prepares again, but still logically const.
@@ -157,7 +156,7 @@ class PreparedStatement {
     std::shared_ptr<DuckDBHandle> handle_;
     std::string query_;
     mutable uint64_t arrow_generation_ = 0;
-    // Guards stmt_. Executions run with the GIL released, so nb::lock_self
-    // alone doesn't keep close() or a re-prepare out of them.
+    // Guards stmt_.
+    // Executions release the GIL, so nb::lock_self alone doesn't keep close() or a re-prepare out.
     mutable std::mutex mu_;
 };

@@ -20,15 +20,13 @@
 
 namespace nb = nanobind;
 
-// Resolved once per column, so nested types, field names and enum dictionaries
-// are not looked up per cell.
+// Resolved once per column, so nested types, field names and enum values need no lookup per cell.
 struct CellDecoder {
     duckdb_type type = DUCKDB_TYPE_INVALID;
     duckdb_type internal = DUCKDB_TYPE_INVALID;  // DECIMAL and ENUM storage
     uint8_t scale = 0;                           // DECIMAL
     idx_t array_size = 0;                        // ARRAY
-    // The element of a LIST or ARRAY, the fields of a STRUCT, key and value of a
-    // MAP, the members of a UNION.
+    // LIST or ARRAY element, STRUCT fields, MAP key and value, or UNION members.
     std::vector<CellDecoder> children;
     std::vector<nb::object> names;        // STRUCT field names
     std::vector<nb::object> enum_values;  // ENUM dictionary
@@ -50,8 +48,7 @@ class TakenRows {
     TakenRows& operator=(const TakenRows&) = delete;
 
     idx_t remaining() const { return remaining_; }
-    // Valid until the next scan, since it may reference the collection's
-    // buffers.
+    // Valid until the next scan, since it may reference the collection's buffers.
     duckdb_data_chunk scan();
 
    private:
@@ -62,8 +59,8 @@ class TakenRows {
     idx_t remaining_ = 0;
 };
 
-// Runs a result to its end so execute frees the connection, unless it streams
-// rows, which run as they are fetched and so settle at once.
+// Runs a result to its end so execute frees the connection.
+// Streamed rows run as they are fetched, so a streaming result settles at once.
 class Execution {
    public:
     Execution(duckdb_v2_result_handle result, bool streaming);
@@ -72,9 +69,9 @@ class Execution {
     Execution(const Execution&) = delete;
     Execution& operator=(const Execution&) = delete;
 
-    // Takes at least one step, so a short deadline still makes progress, and
-    // waits while workers own the remaining tasks. Call without the GIL, since
-    // workers may run Python callbacks.
+    // Takes at least one step, so a short deadline still makes progress.
+    // Waits while workers own the remaining tasks.
+    // Call without the GIL, since workers may run Python callbacks.
     bool run(std::chrono::steady_clock::time_point deadline);
     bool settled() const { return settled_; }
 
@@ -93,8 +90,8 @@ class Execution {
     duckdb_v2_column_data_collection_handle rows_ = nullptr;
 };
 
-// Borrowed from the Result when `owned` is false, which saves a copy for
-// consumers that read it before taking the next one.
+// Borrowed from the Result when `owned` is false.
+// Borrowing saves a copy for consumers that read the chunk before taking the next one.
 struct BorrowedChunk {
     duckdb_data_chunk chunk = nullptr;
     bool owned = false;
@@ -111,9 +108,8 @@ struct BorrowedChunk {
 
 inline constexpr const char* kInterrupted = "ducky: query interrupted";
 
-// Ending an unfinished query takes the client context lock, which a query
-// running Python callbacks on another thread may hold while it waits for the
-// GIL.
+// Ending an unfinished query takes the client context lock.
+// A query running Python callbacks on another thread may hold it while it waits for the GIL.
 void destroy_v2_result(duckdb_v2_result_handle& result);
 
 class Result {
@@ -135,51 +131,49 @@ class Result {
     nb::list fetchall();
     nb::object fetchitem();
 
-    // Read when the query ran. 0 for statements that report no count (SELECT,
-    // DDL).
+    // Read when the query ran.
+    // 0 for statements that report no count (SELECT, DDL).
     int64_t rows_changed() const { return rows_changed_; }
 
     // Shares the cursor with the other consumers.
     nb::object fetch_chunk();
 
-    // Zero-copy views, except that `fill_nulls` copies a column with NULLs to
-    // fill them as to_numpy() does.
+    // Zero-copy views, but `fill_nulls` copies a column with NULLs to fill them as to_numpy() does.
     nb::object fetch_numpy_chunk(bool fill_nulls);
 
     // NumPy output holds ENUM codes, which index these labels.
     nb::list categories(nb::object key) const;
 
     nb::object to_numpy(nb::object columns);
-    // Drains into one dict of arrays per fold: fold k takes the rows with
-    // bounds[k] <= bucket < bounds[k + 1] of the BIGINT column `bucket`, which
-    // is not returned. `groups` (dict of name to column names) stacks scalar
-    // columns of one type into (rows, n) matrices.
+    // Fold k takes the rows with bounds[k] <= bucket < bounds[k + 1].
+    // `bucket` names a BIGINT column, which is not returned.
+    // `groups` maps a name to scalar columns of one type, stacked into a (rows, n) matrix.
     nb::object to_numpy_folds(const std::string& bucket, std::vector<int64_t> bounds,
                               nb::object groups);
 
     nb::object arrow_c_stream(nb::object self, bool allow_fast = true);
 
-    // Shared with the Arrow stream callbacks, which consumers may call from any
-    // thread, with or without the GIL.
+    // Shared with the Arrow stream callbacks, which may run on any thread, with or without the GIL.
     //
-    // Waits with the GIL released, so a holder waiting for the GIL (or for
-    // DuckDB workers that need it) cannot deadlock with the waiter.
+    // Waits with the GIL released, so a holder waiting for the GIL (or for DuckDB workers that
+    // need it) cannot deadlock with the waiter.
     std::unique_lock<std::mutex> lock_cursor();
-    // The row cursor's buffered rows come first, so no consumer skips rows
-    // another left. Requires the cursor lock.
+    // The row cursor's buffered rows come first, so no consumer skips rows another left.
+    // Requires the cursor lock.
     duckdb_data_chunk take_chunk_locked();
-    // For consumers that copy the rows out before taking more, which saves the
-    // copy take_chunk_locked() makes. Requires the cursor lock.
+    // For consumers that copy the rows out before taking more, saving take_chunk_locked()'s copy.
+    // Requires the cursor lock.
     BorrowedChunk borrow_chunk_locked();
-    // nullopt while a streaming query runs or after it failed. Requires the
-    // cursor lock.
+    // nullopt while a streaming query runs or after it failed.
+    // Requires the cursor lock.
     std::optional<idx_t> remaining_rows_locked() const;
 
    private:
     bool ensure_row();
     nb::object build_row();
     void release_chunk();
-    // Fetches with the GIL released. Requires the cursor lock.
+    // Fetches with the GIL released.
+    // Requires the cursor lock.
     duckdb_data_chunk next_query_chunk_locked();
     duckdb_data_chunk copy_rows(duckdb_data_chunk chunk, idx_t offset, idx_t count);
     // Keeps `error` to raise from every later fetch.
@@ -197,12 +191,10 @@ class Result {
     std::shared_ptr<DuckDBHandle> handle_;
     idx_t column_count_ = 0;
     int64_t rows_changed_ = 0;
-    // Shared with every Chunk this Result spawns, so it is never mutated after
-    // construction.
+    // Shared with every Chunk this Result spawns, so it is never mutated after construction.
     std::shared_ptr<const ChunkSchema> schema_;
     std::vector<duckdb_type> types_;
-    // Owned for the Result's lifetime so the row decoder doesn't allocate one
-    // per cell.
+    // Owned for the Result's lifetime so the row decoder doesn't allocate one per cell.
     std::vector<duckdb_logical_type> column_types_;
     // Arrow export creates its exporter from it.
     duckdb_v2_schema_handle schema_v2_ = nullptr;
@@ -219,11 +211,11 @@ class Result {
     idx_t chunk_size_ = 0;
     idx_t cursor_ = 0;
     std::vector<ColumnCursor> cursors_;
-    // Built on the first row decoded. Requires the cursor lock.
+    // Built on the first row decoded.
+    // Requires the cursor lock.
     std::vector<CellDecoder> decoders_;
     void ensure_decoders();
-    // Guards the cursor state above and all fetches from stream_. Blocking
-    // fetches run with the GIL released, so binding-level locks (nb::lock_self)
-    // alone don't serialize consumers.
+    // Guards the cursor state above and all fetches from stream_.
+    // Fetches block with the GIL released, so nb::lock_self alone does not serialize consumers.
     std::mutex mu_;
 };

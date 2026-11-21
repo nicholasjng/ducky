@@ -84,8 +84,7 @@ const TypeSpec& lookup(const std::string& name) {
                      "DATE, TIME, TIMESTAMP[_S/MS/NS/TZ])");
 }
 
-// Only bool, int and float map unambiguously, so anything else must be passed
-// as `parameters=` or `return_type=`.
+// Only bool, int and float map unambiguously, so other types must be declared explicitly.
 std::string annotation_to_type(nb::handle hint, const std::string& where) {
     nb::module_ builtins = nb::module_::import_("builtins");
     if (hint.is(builtins.attr("bool"))) return "BOOLEAN";
@@ -174,17 +173,17 @@ struct UDFContext {
     // Kept alive by the DuckDBHandle.
     nb::handle callable;
     nb::handle init_callable;  // optional per-worker-thread state factory
-    // Non-empty: the callable receives one dict {name: ndarray}. Empty: it
-    // receives the ndarrays as positional arguments.
+    // Non-empty: the callable receives one dict {name: ndarray}.
+    // Empty: it receives the ndarrays as positional arguments.
     std::vector<std::string> param_names;
     std::vector<const TypeSpec*> param_types;
     const TypeSpec* return_type;
-    // Set for varargs, all of this type, in which case `param_types` is ignored
-    // and the arity comes from the input chunk.
+    // Set for varargs, all of this type.
+    // `param_types` is then ignored and the arity comes from the input chunk.
     const TypeSpec* varargs_type = nullptr;
-    // NULL-aware: each input arg is delivered as a (values, mask) tuple, where
-    // `mask` is a 1-D uint8 ndarray (1=valid, 0=NULL). Output may emit NULLs
-    // via the same (values, mask) return convention.
+    // NULL-aware: each input arg arrives as a (values, mask) tuple.
+    // `mask` is a 1-D uint8 ndarray (1=valid, 0=NULL).
+    // Output may emit NULLs via the same (values, mask) return convention.
     bool special_handling = false;
 };
 
@@ -230,9 +229,8 @@ nb::object build_input_mask(const uint64_t* validity, idx_t n) {
         nb::ndarray<nb::numpy, nb::ro>(mask, 1, shape, owner, nullptr, nb::dtype<uint8_t>()));
 }
 
-// DuckDB only short-circuits constant NULL inputs, so a UDF without special
-// handling would see NULL rows of a flat chunk too. False when the first `n`
-// rows have no NULL, so the caller can pass the chunk as is.
+// DuckDB short-circuits only constant NULL inputs, so flat chunks still carry NULL rows here.
+// False when the first `n` rows have no NULL, so the caller can pass the chunk as is.
 bool collect_valid_rows(const std::vector<duckdb_v2_vector_view>& args, idx_t n,
                         std::vector<idx_t>& keep) {
     std::vector<const uint64_t*> masks;
@@ -282,9 +280,8 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         e.check(duckdb_v2_scalar_function_exec_get_result(info, &output, e.out()));
         uint64_t* out_validity = nullptr;
 
-        // Without special handling, rows with a NULL input are left out of
-        // the call (their output is NULL), so the callable never sees the
-        // arbitrary values DuckDB leaves in NULL slots.
+        // Without special handling, rows with a NULL input skip the call and yield NULL.
+        // The callable then never sees the arbitrary values DuckDB leaves in NULL slots.
         std::vector<idx_t> keep;
         bool compact = !ctx->special_handling && collect_valid_rows(args, n, keep);
         idx_t m = compact ? (idx_t)keep.size() : n;
@@ -303,8 +300,8 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         }
 
         // Input arrays own their data, so the callable may keep them.
-        // Without an owner, nanobind would copy the chunk's vector, so gathered
-        // valid rows go into an owned buffer instead, copied once.
+        // Without an owner, nanobind would copy the chunk's vector.
+        // Gathered valid rows go into an owned buffer instead, copied once.
         auto build_values = [&](idx_t i) {
             void* data = (void*)args[i].data;
             const TypeSpec* t = ctx->varargs_type ? ctx->varargs_type : ctx->param_types[i];
@@ -342,8 +339,7 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
             result = state ? ctx->callable(state, kwargs) : ctx->callable(kwargs);
         }
 
-        // Returned value: an ndarray, or a (values, mask) tuple where
-        // mask is a 1-D uint8/bool array (1=valid, 0=null).
+        // Returned: an ndarray, or (values, mask) with a 1-D uint8/bool mask (1=valid, 0=null).
         nb::object values_obj = result;
         nb::object mask_obj;
         if (nb::isinstance<nb::tuple>(result)) {
@@ -355,11 +351,9 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
             mask_obj = t[1];
         }
 
-        // Validate + memcpy the returned ndarray into the output vector.
-        // nb::c_contig is load-bearing: the memcpy below reads `n` elements
-        // straight off arr.data(), so a strided return (a slice such as
-        // `big[::2]`) would otherwise be copied out wrong. nanobind
-        // materializes a contiguous copy for us when needed.
+        // nb::c_contig is load-bearing: the memcpy below reads straight off arr.data().
+        // A strided return (a slice such as `big[::2]`) would otherwise be copied out wrong.
+        // nanobind materializes a contiguous copy when needed.
         auto arr = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(values_obj);
         if (arr.ndim() != 1 || arr.shape(0) != m) {
             throw DuckyError("ducky: UDF returned an array of shape != (" + std::to_string(m) +
@@ -402,8 +396,6 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
     });
 }
 
-// ── Arrow UDF ────────────────────────────────────────────────────────────────
-
 struct ArrowUDFContext {
     nb::handle callable;                                     // kept alive by the DuckDBHandle
     std::vector<std::string> param_names;                    // one entry per parameter
@@ -418,8 +410,8 @@ struct ArrowUDFContext {
     //   record_batch=false, dict_style=true  → fn({"name": col, ...})  [dict of pa.Array]
     bool record_batch = false;
     bool dict_style = false;
-    // Arrow view of `return_type`, built lazily on the first call (registration
-    // must not require pyarrow). Filled under the GIL by ensure_out_schema.
+    // Arrow view of `return_type`, built on the first call so registration needs no pyarrow.
+    // Filled under the GIL by ensure_out_schema.
     nb::object out_schema;  // pa.Schema, one field
     nb::object out_type;    // that field's pa.DataType
     // Workers can enter ensure_out_schema concurrently on free-threaded builds.
@@ -429,16 +421,14 @@ struct ArrowUDFContext {
     ArrowUDFContext(const ArrowUDFContext&) = delete;
     ArrowUDFContext& operator=(const ArrowUDFContext&) = delete;
 
-    // Owns the types so a create_arrow_scalar_function that throws mid-parse
-    // (e.g. an invalid second parameter type) frees the ones already built.
+    // Owns the types, so a registration that throws mid-parse frees the ones already built.
     ~ArrowUDFContext() {
         for (duckdb_v2_logical_type_handle& t : param_types) duckdb_v2_logical_type_destroy(&t);
         duckdb_v2_logical_type_destroy(&return_type);
     }
 };
 
-// RAII for an ArrowSchema/ArrowArray pair on the stack: releases whichever
-// halves still own data when we leave scope (e.g. on exception).
+// Releases whichever halves still own data at scope exit, e.g. on an exception.
 struct ArrowPair {
     ArrowSchema schema{};
     ArrowArray array{};
@@ -462,8 +452,8 @@ struct ChunkGuard {
     ~ChunkGuard() { duckdb_v2_data_chunk_destroy(&chunk); }
 };
 
-// A worker's converters, reused for every chunk the worker processes. They
-// borrow the query's client context, which outlives them.
+// A worker's converters, reused for every chunk the worker processes.
+// They borrow the query's client context, which outlives them.
 struct ArrowUDFLocal {
     ExporterGuard in;   // the arguments, to Arrow
     ImporterGuard out;  // the result, from Arrow
@@ -505,7 +495,8 @@ void arrow_udf_init(duckdb_v2_scalar_function_init_info_handle info,
     });
 }
 
-// Cached on the context, since every chunk exports with it. Needs the GIL.
+// Cached on the context, since every chunk exports with it.
+// Needs the GIL.
 void ensure_out_schema(ArrowUDFContext* ctx, duckdb_v2_context_handle context) {
     nb::ft_lock_guard lock(ctx->out_schema_mu);
     if (ctx->out_type.is_valid()) return;
@@ -564,12 +555,10 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         e.check(duckdb_v2_arrow_exporter_next_array(exporter, &in.array, e.out()), failed_in);
         if (!in.array.release) throw DuckyError(failed_in + "no array");
 
-        // Hand the (array, schema) pair off to pyarrow via _import_from_c.
         // pyarrow takes ownership and clears the release callbacks on success.
         const PyArrowAPI& pa = pyarrow_api();
         nb::object rb = pa.import_from_c((uintptr_t)(&in.array), (uintptr_t)(&in.schema));
 
-        // Dispatch to the user's callable according to the registered convention.
         nb::object result;
         if (ctx->record_batch) {
             result = ctx->callable(rb);
@@ -585,15 +574,11 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
             result = ctx->callable(*nb::tuple(args));
         }
 
-        // Wrap the user's pa.Array into a single-field RecordBatch, which
-        // imports as a one-column chunk.
-        //
-        // The batch is pinned to the *declared* return type rather than to
-        // whatever the callable happened to produce: pyarrow's kernels widen
-        // types (pc.multiply on two DECIMAL(5,2) yields DECIMAL(11,4)), and a
-        // widened array would reach duckdb_v2_vector_reference below with a
-        // type the output vector doesn't share, which it rejects. Cast here
-        // and let pyarrow reject a genuinely incompatible return.
+        // A single-field RecordBatch imports as a one-column chunk.
+        // The batch is pinned to the declared return type, not to what the callable produced.
+        // pyarrow's kernels widen types: pc.multiply on two DECIMAL(5,2) yields DECIMAL(11,4).
+        // duckdb_v2_vector_reference below rejects a type the output vector doesn't share.
+        // Casting here lets pyarrow reject a genuinely incompatible return.
         ensure_out_schema(ctx, context);
         if (!nb::cast<bool>(result.attr("type").attr("equals")(ctx->out_type))) {
             result = result.attr("cast")(ctx->out_type);
@@ -635,8 +620,8 @@ class ScalarFunctionHandle {
         err_.check(duckdb_v2_scalar_function_create(factory, &f_, err_.out()), failed_);
     }
     ~ScalarFunctionHandle() {
-        // Destroying an unregistered function drops the last reference to its
-        // user data, whose destructor takes the GIL.
+        // Destroying an unregistered function frees its user data.
+        // That destructor takes the GIL.
         release_gil_if_held release;
         duckdb_v2_scalar_function_destroy(&f_);
     }
@@ -654,8 +639,8 @@ class ScalarFunctionHandle {
         (void)data.release();
     }
 
-    // Registration takes the client context lock, which a query running Python
-    // callbacks on another thread may hold while it waits for the GIL.
+    // Registration takes the client context lock.
+    // Another thread's query may hold it while its Python callback waits for the GIL.
     void register_on(duckdb_v2_connection_handle connection) {
         DUCKDB_V2_ERROR code;
         {
@@ -782,7 +767,7 @@ void create_scalar_function(Connection& con, const std::string& name, nb::callab
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(handle->connection_v2, &factory, err.out()));
-    // Adds a parameter or sets the return type to a type id, through `add`.
+    // Frees the temporary type whether or not `add` fails.
     auto with_type = [&](DUCKDB_V2_LOGICAL_TYPE_ID id, auto add) {
         duckdb_v2_logical_type_handle t = nullptr;
         check(duckdb_v2_factory_create_type_from_id(factory, id, nullptr, nullptr, nullptr, 0, &t,
@@ -865,8 +850,7 @@ void create_arrow_scalar_function(Connection& con, const std::string& name, nb::
     }
     ctx->return_type = v2_parse_type(types, return_type);
 
-    // Pre-compute stable pointers into param_names for zero-alloc trampoline
-    // calls. param_names is never modified after this point.
+    // The pointers stay valid because param_names is never modified after this point.
     for (const std::string& n : ctx->param_names) {
         ctx->param_name_ptrs.push_back(n.data());
         ctx->param_name_lengths.push_back(n.size());

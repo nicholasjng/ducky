@@ -111,8 +111,7 @@ bool table_output_type_supported(DUCKDB_V2_LOGICAL_TYPE_ID t) {
     }
 }
 
-// Range-checked narrowing for the integer column writes below: a Python 300
-// written to a TINYINT column must raise, not silently wrap to 44.
+// A Python 300 written to a TINYINT column must raise, not silently wrap to 44.
 int64_t checked_signed(nb::handle val, int64_t lo, int64_t hi, const char* type) {
     int64_t v = nb::cast<int64_t>(val);
     if (v < lo || v > hi) {
@@ -232,10 +231,9 @@ void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
         case DUCKDB_V2_LOGICAL_TYPE_ID_DOUBLE:
             ((double*)data)[row] = nb::cast<double>(val);
             break;
-        // Temporal columns accept the matching datetime object or the raw
-        // integer storage value (days for DATE, the timestamp's native unit
-        // otherwise). datetime.datetime is a date subclass, so DATE excludes it
-        // rather than silently truncating the time part.
+        // Temporal columns accept the matching datetime object or the raw integer storage value.
+        // That value is days for DATE and the timestamp's native unit otherwise.
+        // datetime.datetime is a date subclass, so DATE excludes it instead of truncating its time.
         case DUCKDB_V2_LOGICAL_TYPE_ID_DATE: {
             PyObject* raw = val.ptr();
             if (PyDate_Check(raw) && !PyDateTime_Check(raw)) {
@@ -275,8 +273,7 @@ void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
                                         : nb::cast<int64_t>(val);
             break;
         default:
-            // Unreachable: create_table_function rejects unsupported column
-            // types at registration (table_output_type_supported).
+            // Unreachable: create_table_function rejects unsupported column types at registration.
             throw DuckyError("ducky: table function column type is not supported");
     }
 }
@@ -335,8 +332,7 @@ void table_init(duckdb_v2_table_function_init_global_info_handle info,
         auto* bd = (TableUDFBindData*)bind_data;
         // Single-threaded: Python generators are not thread-safe.
         e.check(duckdb_v2_table_function_init_global_set_max_threads(info, 1, e.out()));
-        // The scan calls PyIter_Next, which needs a real iterator: a factory
-        // may return any iterable (a list, say).
+        // PyIter_Next needs an iterator, and a factory may return any iterable, such as a list.
         nb::object produced = bd->factory(*nb::tuple(bd->python_args));
         PyObject* iterator = PyObject_GetIter(produced.ptr());
         if (!iterator) throw nb::python_error();
@@ -377,8 +373,8 @@ void table_main(duckdb_v2_table_function_exec_info_handle info, duckdb_v2_contex
         idx_t vec_size = duckdb_vector_size();
         PyObject* gen = id->generator.ptr();
         while (rows < vec_size) {
-            // PyIter_Next avoids a `builtins.next` lookup and a StopIteration
-            // per row. NULL without an error set means exhaustion.
+            // PyIter_Next avoids a `builtins.next` lookup and a StopIteration per row.
+            // NULL without an error set means exhaustion.
             PyObject* raw = PyIter_Next(gen);
             if (!raw) {
                 if (PyErr_Occurred()) throw nb::python_error();
@@ -387,16 +383,14 @@ void table_main(duckdb_v2_table_function_exec_info_handle info, duckdb_v2_contex
             }
             nb::object row_obj = nb::steal(raw);
 
-            // Accept single-value non-tuple rows as a 1-element tuple.
+            // A bare value stands for a one-column row.
             nb::tuple row;
             if (nb::isinstance<nb::tuple>(row_obj)) {
                 row = nb::cast<nb::tuple>(row_obj);
             } else {
                 row = nb::make_tuple(row_obj);
             }
-            // row[c] below is unchecked (PyTuple_GET_ITEM), so a wrong-arity
-            // row must be rejected here, not discovered by reading past the
-            // tuple's end.
+            // row[c] below is unchecked (PyTuple_GET_ITEM) and would read past a short tuple.
             if (nb::len(row) != n_cols) {
                 throw DuckyError("ducky: table function row has " + std::to_string(nb::len(row)) +
                                  " values; expected " + std::to_string(n_cols));
@@ -421,8 +415,8 @@ struct ParsedTypes {
 
 void create_table_function(Connection& con, const std::string& name, nb::callable factory,
                            nb::object parameters, nb::object columns) {
-    // PyDateTimeAPI is static per translation unit, and the trampolines'
-    // temporal branches use it. Registration always precedes execution.
+    // PyDateTimeAPI is static per translation unit, and the trampolines' temporal branches use it.
+    // Registration always precedes execution.
     if (!PyDateTimeAPI) PyDateTime_IMPORT;
     std::shared_ptr<DuckDBHandle> handle = con.open_handle();
     duckdb_v2_connection_handle connection = handle->connection_v2;
@@ -470,8 +464,7 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     check(duckdb_v2_table_function_create(types, &f, err.out()));
     std::unique_ptr<duckdb_v2_table_function_handle, void (*)(duckdb_v2_table_function_handle*)>
         f_guard(&f, [](duckdb_v2_table_function_handle* p) {
-            // A failed registration's function drops the last reference to the
-            // context, whose destructor takes the GIL.
+            // A failed registration's function frees the context, whose destructor takes the GIL.
             release_gil_if_held release;
             duckdb_v2_table_function_destroy(p);
         });
@@ -484,8 +477,8 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
             sig, param.data(), param.size(), param_types.types[i], nullptr,
             DUCKDB_V2_FUNCTION_PARAMETER_KIND_POSITIONAL_ONLY, err.out()));
     }
-    // Ownership of ctx passes to the function object here: its destroy callback
-    // runs whether or not registration succeeds.
+    // Ownership of ctx passes to the function object here.
+    // Its destroy callback runs whether or not registration succeeds.
     duckdb_v2_opaque data{ctx.get(), &gil_delete<TableUDFContext>, nullptr};
     check(duckdb_v2_table_function_set_user_data(f, &data, err.out()));
     // NOLINTNEXTLINE(bugprone-unused-return-value)
@@ -497,9 +490,8 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
 
     DUCKDB_V2_ERROR code;
     {
-        // Registration takes the client context lock, which a query running
-        // Python callbacks on another thread may hold while it waits for the
-        // GIL.
+        // Registration takes the client context lock.
+        // Another thread's query may hold it while its Python callback waits for the GIL.
         release_gil_if_held release;
         code = duckdb_v2_connection_register_table_function(connection, f, err.out());
     }

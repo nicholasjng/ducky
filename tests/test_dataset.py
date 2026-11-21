@@ -47,7 +47,6 @@ def test_named_three_way_split(csv_path):
 
 
 def test_custom_named_folds(csv_path):
-    # Arbitrary names beyond train/val/test work via the folds dict.
     ds = ducky.dataset(
         csv_path,
         columns={"x": ducky.feature("x")},
@@ -60,8 +59,7 @@ def test_custom_named_folds(csv_path):
 
 
 def test_standardize_requires_train_fold(csv_path):
-    # Without a "train" fold, standardize=True must error rather than silently
-    # using full-dataset statistics.
+    # With no "train" fold, standardize=True must error, not silently use full-dataset statistics.
     with pytest.raises(ValueError, match="train"):
         ducky.dataset(
             csv_path,
@@ -72,8 +70,8 @@ def test_standardize_requires_train_fold(csv_path):
 
 
 def test_standardize_empty_train_fold_rejected(csv_path):
-    # The "train" fraction rounds to an empty bucket range, which must error
-    # rather than standardize against NULL statistics.
+    # The "train" fraction rounds to an empty bucket range.
+    # That must error rather than standardize against NULL statistics.
     with pytest.raises(ValueError, match="empty"):
         ducky.dataset(
             csv_path,
@@ -84,8 +82,8 @@ def test_standardize_empty_train_fold_rejected(csv_path):
 
 
 def test_reserved_bucket_alias_rejected(csv_path):
-    # "_bucket" is ducky's internal column, so a same-named field must be
-    # rejected up front rather than surface as a confusing KeyError.
+    # "_bucket" is ducky's internal column.
+    # A same-named field must be rejected up front rather than surface as a confusing KeyError.
     with pytest.raises(ValueError, match="_bucket"):
         ducky.dataset(
             csv_path,
@@ -169,8 +167,7 @@ def test_batches_shuffle_changes_order(csv_path):
 
 @pytest.mark.parametrize("backend", ["numpy", "jax", "torch", "mlx"])
 def test_backend_materializes_equivalently(csv_path, backend):
-    # Every backend must produce numpy's split and feature matrix, only the
-    # array type differs.
+    # Every backend must produce numpy's split and feature matrix, only the array type differs.
     if backend != "numpy":
         pytest.importorskip(backend)
 
@@ -255,9 +252,9 @@ def test_device_rejected_for_deviceless_backends(csv_path):
 
 
 def test_no_leak_train_stats_into_val(csv_path):
-    # A loose check such as "val mean is small" can't tell train-only from
-    # full-dataset statistics, which both land near 0 here. So the raw folds
-    # (same split and seed) are standardized in numpy and compared exactly.
+    # A loose "val mean is small" check can't tell train-only from full-dataset statistics.
+    # Both land near 0 here.
+    # So the raw folds (same split and seed) are standardized in numpy and compared exactly.
     split = ducky.split(0.8, seed=0)
     raw = ducky.dataset(
         csv_path,
@@ -284,9 +281,6 @@ def test_no_leak_train_stats_into_val(csv_path):
     np.testing.assert_allclose(ds.val["X"][:, 0], (val_x - mean) / std, rtol=1e-4, atol=1e-4)
 
 
-# ── Named fields API ──────────────────────────────────────────────────────
-
-
 @pytest.fixture
 def weighted_csv_path(tmp_path):
     """Like csv_path but with a `w` sample-weight column and a `gid` group id."""
@@ -303,8 +297,7 @@ def weighted_csv_path(tmp_path):
 
 
 def test_fields_named_outputs(weighted_csv_path):
-    # An X matrix, y labels, sample weights and a passthrough id, each its own
-    # field.
+    # An X matrix, y labels, sample weights and a passthrough id, each its own field.
     ds = ducky.dataset(
         weighted_csv_path,
         fields={
@@ -448,8 +441,7 @@ def test_source_path_with_single_quote(tmp_path):
 
 
 def test_standardize_constant_column_yields_zeros(tmp_path):
-    # std = 0 yields 0 (StandardScaler convention), not a division by zero whose
-    # NULL turns into garbage.
+    # std=0 yields 0 (StandardScaler convention), not a division by zero whose NULL becomes garbage.
     p = tmp_path / "const.csv"
     p.write_text("x,y\n" + "\n".join("3.0,1" for _ in range(50)))
     ds = ducky.dataset(

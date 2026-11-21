@@ -23,8 +23,8 @@ def test_fetch_chunk_end_of_stream(con):
 
 
 def test_multi_chunk_scan_reuses_pool_without_corrupting_data(con):
-    # Dropping each chunk before the next fetch, the common streaming pattern,
-    # must not let a reused buffer leak one chunk's values into the next.
+    # Dropping each chunk before the next fetch is the common streaming pattern.
+    # A reused buffer must not leak one chunk's values into the next.
     n = 5000  # > 2 * STANDARD_VECTOR_SIZE (2048), so several chunks
     res = con.sql(f"SELECT i FROM range({n}) t(i)")
     seen = []
@@ -34,8 +34,7 @@ def test_multi_chunk_scan_reuses_pool_without_corrupting_data(con):
 
 
 def test_two_live_chunks_fall_back_without_pool_and_stay_independent(con):
-    # A live chunk's buffer must not be reused, or fetching chunk_b would
-    # silently overwrite chunk_a.
+    # A live chunk's buffer must not be reused, or fetching chunk_b silently overwrites chunk_a.
     n = 3 * 2048  # three full STANDARD_VECTOR_SIZE chunks
     res = con.sql(f"SELECT i FROM range({n}) t(i)")
     chunk_a = res.fetch_chunk()
@@ -116,9 +115,6 @@ def test_bad_key_errors(con):
         chunk.column(5)
 
 
-# ── Structured / wide-integer types ───────────────────────────────────────
-
-
 def test_hugeint_column(con):
     chunk = con.sql("SELECT CAST(1 AS HUGEINT) h").fetch_chunk()
     assert chunk is not None
@@ -168,9 +164,6 @@ def test_decimal_scale_non_decimal_raises(con):
     assert chunk is not None
     with pytest.raises(ducky.Error, match="non-DECIMAL"):
         chunk.decimal_scale("x")
-
-
-# ── DLPack export ──────────────────────────────────────────────────────────
 
 
 def test_dlpack_protocol_returns_valid_capsule(con):

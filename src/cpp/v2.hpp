@@ -11,8 +11,8 @@
 #include "duckdb_v2_result_take_collection.h"
 #include "ducky.hpp"
 
-// The process's C API v2 environment. Never destroyed: an instance can outlive
-// any module-level owner, and the environment refuses to go before them.
+// The process's C API v2 environment.
+// Never destroyed: instances can outlive any module-level owner, and it refuses to go before them.
 inline duckdb_v2_environment_handle v2_environment() {
     static duckdb_v2_environment_handle env = [] {
         duckdb_v2_environment_handle out = nullptr;
@@ -65,8 +65,8 @@ void report(duckdb_v2_error_info_handle* err, Body&& body) {
     });
 }
 
-// A connection's factory resolves catalog types in its open transaction, so
-// types created there parse without a query. The caller owns the result.
+// A connection's factory sees its open transaction, so types created there parse without a query.
+// The caller owns the result.
 inline duckdb_v2_logical_type_handle v2_parse_type(duckdb_v2_factory_handle factory,
                                                    const std::string& text) {
     if (text.empty()) throw DuckyError("ducky: empty type string");
@@ -74,8 +74,7 @@ inline duckdb_v2_logical_type_handle v2_parse_type(duckdb_v2_factory_handle fact
     V2Error err;
     DUCKDB_V2_ERROR code;
     {
-        // Resolving catalog types takes the client context lock, and Python
-        // callbacks of a query running elsewhere may need the GIL meanwhile.
+        // Takes the client context lock, which a query elsewhere may hold while it needs the GIL.
         release_gil_if_held release;
         code = duckdb_v2_factory_create_type_from_text(factory, text.data(), text.size(), &out,
                                                        err.out());

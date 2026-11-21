@@ -2,7 +2,8 @@
 
 // Copied verbatim from the ABI-stable specification
 // (https://arrow.apache.org/docs/format/CDataInterface.html), since duckdb.h only
-// forward-declares the structs. The canonical guards let other copies coexist.
+// forward-declares the structs.
+// The canonical guards let other copies coexist.
 
 #include <cstdint>
 

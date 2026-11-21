@@ -18,11 +18,11 @@
     uv run examples/text_classification.py loader --loader hf-batched --workers 4
     uv run examples/text_classification.py train --steps 500
 
-``prepare`` downloads AG News (120k train, 7.6k test headlines), tokenizes it once
-and writes the token IDs as Parquet shards. ``loader`` times one epoch of
-batches without a model, comparing ducky with Hugging Face ``datasets`` behind a
-torch DataLoader. ``train`` fine-tunes the model and reports how much of each
-step was spent waiting for data.
+``prepare`` downloads AG News (120k train, 7.6k test headlines), tokenizes it once and
+writes the token IDs as Parquet shards.
+``loader`` times one epoch of batches without a model.
+It compares ducky with Hugging Face ``datasets`` behind a torch DataLoader.
+``train`` fine-tunes the model and reports how much of each step was spent waiting for data.
 """
 
 import argparse

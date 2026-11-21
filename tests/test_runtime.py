@@ -26,8 +26,8 @@ def test_config_round_trip():
 
 
 def test_config_native_types_coerced():
-    # int and bool are coerced to DuckDB's string form, so threads=3 arrives as
-    # a number and the flag as a boolean, not "1" or "0".
+    # int and bool are coerced to DuckDB's string form.
+    # So threads=3 arrives as a number and the flag as a boolean, not "1" or "0".
     con = ducky.connect(threads=3, preserve_insertion_order=False)
     row = con.execute(
         "SELECT current_setting('threads'), current_setting('preserve_insertion_order')"
@@ -50,8 +50,8 @@ def test_config_str_value_passes_through():
 
 
 def test_config_bad_value_still_raises():
-    # An unparseable string passes through unchanged, so DuckDB's error surfaces
-    # rather than a Python coercion error.
+    # An unparseable string passes through unchanged.
+    # DuckDB's error surfaces rather than a Python coercion error.
     with pytest.raises(ducky.Error):
         ducky.connect(threads="not_a_number")  # ty: ignore[invalid-argument-type]
 
@@ -63,8 +63,8 @@ def test_config_typed_dict_unpacked():
 
 
 def test_config_bad_key_raises():
-    # DuckDB validates options when opening, and its error surfaces verbatim. The
-    # splat bypasses DuckDBConfig's static key check on purpose.
+    # DuckDB validates options when opening, and its error surfaces verbatim.
+    # The splat bypasses DuckDBConfig's static key check on purpose.
     with pytest.raises(ducky.Error, match="not_a_real_setting"):
         ducky.connect(not_a_real_setting="x")
 
@@ -107,8 +107,7 @@ def test_progress_on_idle_connection(con):
 
 
 def test_interrupt_cancels_long_query():
-    # With fewer than 2 threads the query tends to finish before the interrupt
-    # arrives.
+    # With fewer than 2 threads the query tends to finish before the interrupt arrives.
     con = ducky.connect(threads=2)
 
     err: list[BaseException] = []
@@ -146,8 +145,9 @@ def test_interrupt_cancels_born_as_arrow_query():
 
     t = threading.Thread(target=runner)
     t.start()
-    # Longer than execute()'s test, since the Arrow path takes extra Python hops
-    # before the executor starts, and an earlier interrupt would be a no-op.
+    # This sleeps longer than execute()'s test.
+    # The Arrow path takes extra Python hops before the executor starts.
+    # An earlier interrupt would be a no-op.
     time.sleep(0.2)
     con.interrupt()
     t.join(timeout=10)
@@ -188,8 +188,7 @@ def test_keyboard_interrupt_lands_mid_query():
 
 
 def test_streaming_result_iterates_all_chunks(con):
-    # Peak memory isn't observable here, so this only checks a streaming result
-    # yields every row.
+    # Peak memory isn't observable here, so this only checks a streaming result yields every row.
     n = 50_000  # several chunks at STANDARD_VECTOR_SIZE=2048
     res = con.execute("SELECT * FROM range(?) t(i)", [n], streaming=True).current_result
     chunks = 0
@@ -229,14 +228,12 @@ def test_progress_during_long_query():
 
     t = threading.Thread(target=runner)
     t.start()
-    # Sample a few times while the query runs.
     deadline = time.monotonic() + 2.0
     while not done.is_set() and time.monotonic() < deadline:
         samples.append(con.progress())
         time.sleep(0.01)
     t.join(timeout=10)
     assert not t.is_alive()
-    # At least one well-formed sample.
     assert samples
     for pct, rows, total in samples:
         assert pct == -1.0 or 0.0 <= pct <= 100.0
@@ -259,11 +256,9 @@ def test_profiling_info_walks_tree(con):
     assert set(root.keys()) == {"metrics", "children"}
     assert isinstance(root["metrics"], dict)
     assert isinstance(root["children"], list)
-    # The root holds the summary metrics, and the operator tree hangs off the
-    # first child.
+    # The root holds the summary metrics, and the operator tree hangs off the first child.
     assert root["children"], "expected an operator subtree under the root"
 
-    # Walk the tree and confirm we see at least one operator with a timing metric.
     def all_nodes(node):
         yield node
         for c in node["children"]:

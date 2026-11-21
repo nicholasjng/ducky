@@ -11,14 +11,14 @@
 # ///
 """Train an MLP on millions of rows that DuckDB generates and prepares.
 
-The step up from ``titanic_jax.py``: the table has millions of rows, the
-features are engineered in SQL, and the network has three hidden layers. DuckDB
-does everything up to the arrays:
+The step up from ``titanic_jax.py``: millions of rows, features engineered in SQL, and
+three hidden layers.
+DuckDB does everything up to the arrays:
 
-- ``CREATE TABLE ... FROM range(n)`` builds the raw event table in parallel;
-- ``ducky.dataset`` compiles the feature expressions, the train-fold
-  standardization and the split into one query, and copies its result once,
-  into one ``(rows, features)`` array per fold.
+- ``CREATE TABLE ... FROM range(n)`` builds the raw event table in parallel.
+- ``ducky.dataset`` compiles the feature expressions, the train-fold standardization and the
+  split into one query.
+  It copies the result once, into one ``(rows, features)`` array per fold.
 
 Run with ``--backend jax`` or ``--backend mlx``, and ``--rows`` to scale.
 """
@@ -36,8 +36,8 @@ HIDDEN = (256, 128, 64)
 BATCH_SIZE = 8192
 LEARNING_RATE = 2e-3
 
-# Raw events: sixteen sensor readings, a device, an hour, and a label that
-# depends on them non-linearly. `hash(i, k)` is a reproducible random source.
+# The label depends on the readings non-linearly, so a linear model cannot fit it.
+# `hash(i, k)` is a reproducible random source.
 RAW_SQL = """
 CREATE TABLE events AS
 WITH raw AS (
@@ -61,7 +61,7 @@ FROM raw
 
 
 def columns() -> dict[str, ducky.Feature]:
-    """The model's inputs, as SQL expressions over the raw table."""
+    """Features are SQL expressions, so DuckDB computes them in parallel with the scan."""
     cols = {f"s{k}": ducky.feature(f"s{k}", standardize=True) for k in range(16)}
     # Interactions and cyclical encodings cost one expression each.
     cols["s0_x_s1"] = ducky.feature("s0 * s1", standardize=True)
@@ -130,8 +130,7 @@ def run_jax(ds: ducky.Dataset[Any], epochs: int) -> None:
 
     n_batches = Xtr.shape[0] // BATCH_SIZE
 
-    # One compiled epoch: shuffle on the device and scan over the batches, so
-    # Python is entered once per epoch rather than once per batch.
+    # Shuffling and scanning inside one compiled epoch enters Python once per epoch.
     @jax.jit
     def epoch(state: Any, key: jax.Array) -> tuple[Any, jax.Array]:
         order = jax.random.permutation(key, Xtr.shape[0])[: n_batches * BATCH_SIZE]

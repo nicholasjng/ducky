@@ -17,10 +17,9 @@ namespace nb = nanobind;
 
 namespace {
 
-// Each state slot holds a strong reference to the class instance, or nullptr
-// while the state has received no rows. Instances are created lazily, on the
-// state's first update, merge or finalize, so states DuckDB initializes but
-// never fills (and empty merge sources) cost no Python call.
+// Each state slot holds a strong reference to the class instance, or nullptr before any rows.
+// Instances are created on the state's first update, merge or finalize.
+// States DuckDB initializes but never fills, and empty merge sources, cost no Python call.
 using AggState = void*;
 
 PyObject*& slot(AggState state) { return *(PyObject**)state; }
@@ -41,8 +40,7 @@ void agg_init(duckdb_v2_aggregate_function_init_info_handle info,
         idx_t count = 0;
         e.check(duckdb_v2_aggregate_function_init_get_states(info, &states, e.out()));
         e.check(duckdb_v2_aggregate_function_init_get_state_count(info, &count, e.out()));
-        // State memory isn't zero-initialized by DuckDB, and agg_destroy
-        // unconditionally Py_XDECREFs the slot.
+        // DuckDB doesn't zero state memory, and agg_destroy Py_XDECREFs every slot.
         for (idx_t i = 0; i < count; ++i) slot(states[i]) = nullptr;
     });
 }
@@ -102,8 +100,8 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
             e.check(duckdb_v2_vector_get_view(arg, &views[c], e.out()));
         }
 
-        // SQL aggregates ignore rows with a NULL argument, but DuckDB passes
-        // them in. `rows` stays empty when every row is valid.
+        // SQL aggregates ignore rows with a NULL argument, but DuckDB passes them in.
+        // `rows` stays empty when every row is valid.
         std::vector<const uint64_t*> masks;
         for (const duckdb_v2_vector_view& view : views) {
             if (view.validity) masks.push_back(view.validity);
@@ -153,8 +151,7 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
             single_state = states[i] == first_state;
         }
         if (single_state && all_rows) {
-            // Owner-less arrays: nanobind hands Python a copy, which the
-            // caller may keep.
+            // Owner-less arrays: nanobind hands Python a copy, which the caller may keep.
             size_t shape[1] = {(size_t)n};
             nb::list args;
             for (idx_t c = 0; c < n_cols; ++c) {
@@ -170,7 +167,7 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
             return;
         }
 
-        // Slow path: group row indices by state address.
+        // Slow path: one update call per state, so rows are grouped by state address.
         tsl::robin_map<AggState, std::vector<idx_t>> groups;
         groups.reserve(n);
         if (all_rows) {
@@ -197,9 +194,8 @@ void agg_combine(duckdb_v2_aggregate_function_combine_info_handle info,
         e.check(duckdb_v2_aggregate_function_combine_get_targets(info, &target, e.out()));
         e.check(duckdb_v2_aggregate_function_combine_get_state_count(info, &count, e.out()));
         for (idx_t i = 0; i < count; ++i) {
-            // A source without rows has nothing to merge. Sources must stay
-            // intact: window segment trees combine the same state into
-            // several frames.
+            // A source without rows has nothing to merge.
+            // Sources must stay intact: window segment trees combine one state into several frames.
             PyObject* src = slot(source[i]);
             if (!src) continue;
             instance(ctx, target[i]).attr("combine")(nb::handle(src));
@@ -228,8 +224,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
         nb::dlpack::dtype want = ctx->return_type->dtype();
 
         for (idx_t i = 0; i < count; ++i) {
-            // A state without rows finalizes a fresh instance (e.g. an
-            // empty group or an aggregate over no rows).
+            // A state without rows (an empty group, say) finalizes a fresh instance.
             nb::object val = instance(ctx, source[i]).attr("finalize")();
 
             if (val.is_none()) {
@@ -249,8 +244,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
                 *cell = truth ? 1 : 0;
             } else if (want.code == (uint8_t)nb::dlpack::dtype_code::Int) {
                 int64_t v = nb::cast<int64_t>(val);
-                // elem_size < 8 (TINYINT/SMALLINT/INTEGER/DATE): range-check
-                // before truncating, matching table.cpp's checked_signed.
+                // Range-checked before truncating, like table.cpp's checked_signed.
                 if (elem_size < 8) {
                     int64_t bits = (int64_t)elem_size * 8;
                     int64_t lo = -(INT64_C(1) << (bits - 1));
@@ -290,9 +284,8 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
                                nb::object parameters, const std::string& return_type) {
     std::shared_ptr<DuckDBHandle> handle = con.open_handle();
     if (!nb::hasattr(cls, "combine")) {
-        // DuckDB merges partial states not only across threads but also for
-        // DISTINCT, window frames and large GROUP BYs, even single-threaded,
-        // and arbitrary Python state has no generic merge.
+        // DuckDB merges states even on one thread: DISTINCT, window frames, large GROUP BYs.
+        // Arbitrary Python state has no generic merge.
         throw DuckyError("ducky: aggregate UDF '" + name +
                          "' must define combine(self, other), which merges another partial state "
                          "into self; DuckDB merges states for parallel scans, DISTINCT, window "
@@ -327,8 +320,8 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
     std::unique_ptr<duckdb_v2_aggregate_function_handle,
                     void (*)(duckdb_v2_aggregate_function_handle*)>
         f_guard(&f, [](duckdb_v2_aggregate_function_handle* p) {
-            // Destroying an unregistered function drops the last reference to
-            // its user data, whose destructor takes the GIL.
+            // Destroying an unregistered function frees its user data.
+            // That destructor takes the GIL.
             release_gil_if_held release;
             duckdb_v2_aggregate_function_destroy(p);
         });
@@ -362,8 +355,8 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
     check(duckdb_v2_aggregate_function_set_combine_callback(f, &agg_combine, err.out()));
     check(duckdb_v2_aggregate_function_set_finalize_callback(f, &agg_finalize, err.out()));
     check(duckdb_v2_aggregate_function_set_destroy_callback(f, &agg_destroy, err.out()));
-    // Ownership of ctx passes to the function object here: its destroy callback
-    // runs whether or not registration succeeds.
+    // Ownership of ctx passes to the function object here.
+    // Its destroy callback runs whether or not registration succeeds.
     duckdb_v2_opaque data{ctx.get(), &gil_delete<AggregateUDFContext>, nullptr};
     check(duckdb_v2_aggregate_function_set_user_data(f, &data, err.out()));
     // NOLINTNEXTLINE(bugprone-unused-return-value)
@@ -371,9 +364,8 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
 
     DUCKDB_V2_ERROR code;
     {
-        // Registration takes the client context lock, which a query running
-        // Python callbacks on another thread may hold while it waits for the
-        // GIL.
+        // Registration takes the client context lock.
+        // Another thread's query may hold it while its Python callback waits for the GIL.
         release_gil_if_held release;
         code =
             duckdb_v2_connection_register_aggregate_function(handle->connection_v2, f, err.out());
