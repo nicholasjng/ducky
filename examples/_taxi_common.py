@@ -143,7 +143,10 @@ def train(
     batch_size: int = BATCH_SIZE,
     lr: float = LR,
 ) -> tuple[MLPParams, float, float]:
-    """Minibatch SGD. Returns ``(params, final val_mse, final val_mae_minutes)``."""
+    """Minibatch SGD.
+
+    Returns ``(params, final val_mse, final val_mae_minutes)``.
+    """
     for epoch in range(epochs):
         for Xb, yb in _batches(Xtr, ytr, batch_size, seed=epoch):
             params = _sgd_step(params, Xb, yb, lr)

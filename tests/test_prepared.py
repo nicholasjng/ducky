@@ -126,8 +126,8 @@ def test_use_after_close_raises(con):
 
 
 def test_result_outlives_connection(con):
-    # The Result from a prepared statement shares the DuckDBHandle, so it stays
-    # usable (incl. Arrow export) after the Connection is dropped.
+    # The Result from a prepared statement shares the DuckDBHandle.
+    # So it stays usable (incl. Arrow export) after the Connection is dropped.
     con.execute("CREATE TABLE t AS SELECT range AS i FROM range(3)")
     result = con.prepare("SELECT i FROM t ORDER BY i").execute()
     con.close()
@@ -141,8 +141,8 @@ def test_dataframe_path_on_prepared_result(con):
 
 
 def test_close_waits_for_running_executemany(con):
-    # executemany releases the GIL per row, so close() from another thread must
-    # wait for it rather than free the statement underneath it.
+    # executemany releases the GIL per row.
+    # close() from another thread must wait for it rather than free the statement underneath it.
     con.execute("CREATE TABLE t (a INT)")
     stmt = con.prepare("INSERT INTO t VALUES (?)")
     rows = [(i,) for i in range(20_000)]

@@ -1,5 +1,4 @@
-"""Tests for the `ducky.profile` context manager and
-`ducky.format_profiling_info` pretty-printer."""
+"""Tests for the `ducky.profile` context manager and `ducky.format_profiling_info`."""
 
 from __future__ import annotations
 
@@ -21,26 +20,21 @@ def test_profile_snapshots_info_on_exit(con):
 
 
 def test_profile_restores_settings_after_block(con):
-    # Capture defaults.
     assert con.execute("SELECT current_setting('enable_profiling')").fetchitem() is None
     assert con.execute("SELECT current_setting('profiling_mode')").fetchitem() is None
 
     with ducky.profile(con):
         assert con.execute("SELECT current_setting('enable_profiling')").fetchitem() == "no_output"
 
-    # Both settings are reset to defaults.
     assert con.execute("SELECT current_setting('enable_profiling')").fetchitem() is None
     assert con.execute("SELECT current_setting('profiling_mode')").fetchitem() is None
 
 
 def test_profile_preserves_prior_user_setting(con):
-    # If the user already had enable_profiling set, exiting profile() restores
-    # it (rather than blindly unsetting it).
+    # A prior user enable_profiling is restored on exit rather than blindly unset.
     con.execute("SET enable_profiling='query_tree'")
     with ducky.profile(con):
-        # Inside the block, the helper has overridden it.
         assert con.execute("SELECT current_setting('enable_profiling')").fetchitem() == "no_output"
-    # Prior value is back.
     assert con.execute("SELECT current_setting('enable_profiling')").fetchitem() == "query_tree"
     # Tidy up so this test doesn't pollute global state for parallel runs.
     con.execute("RESET enable_profiling")
@@ -57,8 +51,8 @@ def test_profile_detailed_mode_unlocks_extra_metrics(con):
         return keys
 
     keys = all_keys(p.info)
-    # Detailed mode reliably surfaces these (the standard set lacks cpu_time
-    # on operators below the summary).
+    # Detailed mode reliably surfaces these.
+    # The standard set lacks cpu_time on operators below the summary.
     assert "cpu_time" in keys
     assert "intermediate_rows" in keys
 
@@ -114,10 +108,8 @@ def test_format_profiling_info_renders_operator_tree(con):
         con.execute("SELECT count(*) FROM range(1000) t(i) WHERE i % 3 = 0").fetchall()
 
     rendered = str(p)
-    # Header with SQL + total / cpu summary appears.
     assert rendered.startswith("SQL: ")
     assert "total=" in rendered
-    # Operator names show up, indented per depth.
     assert "RESULT_COLLECTOR" in rendered
     # range() expands to a TABLE_SCAN-like node.
     assert "SCAN" in rendered or "TABLE_FUNCTION" in rendered or "GENERATE" in rendered
@@ -129,9 +121,6 @@ def test_format_profiling_info_str_equals_function(con):
     assert str(p) == ducky.format_profiling_info(p.info)
 
 
-# ── always-on sink ───────────────────────────────────────────────────────────
-
-
 def test_set_profile_sink_fires_per_query(con):
     captured: list[tuple[str, dict]] = []
     con.set_profile_sink(lambda sql, info: captured.append((sql, info)))
@@ -140,7 +129,6 @@ def test_set_profile_sink_fires_per_query(con):
     assert len(captured) == 2
     sqls = [c[0] for c in captured]
     assert sqls == ["SELECT 1", "SELECT count(*) FROM range(100) t(i)"]
-    # Each record carries a real profiling tree.
     for _, info in captured:
         assert "metrics" in info
         assert "children" in info
@@ -193,8 +181,8 @@ def test_set_profile_sink_rejects_bad_mode(con):
 
 
 def test_set_profile_sink_skips_streaming(con):
-    # A streaming result's profile would be the previous query's, since its
-    # chunks haven't been pulled yet, so the sink skips it.
+    # A streaming result's chunks aren't pulled yet, so its profile would be the previous query's.
+    # So the sink skips it.
     sqls: list[str] = []
     con.set_profile_sink(lambda sql, _info: sqls.append(sql))
     con.execute("SELECT 1").fetchall()
@@ -206,21 +194,18 @@ def test_set_profile_sink_skips_streaming(con):
 
 
 def test_set_profile_sink_swallows_sink_errors(con):
-    # A buggy sink must not break the query, so its exception goes to
-    # sys.unraisablehook.
+    # A buggy sink must not break the query, so its exception goes to sys.unraisablehook.
     import sys
 
     def bad(_sql, _info):
         raise RuntimeError("sink boom")
 
-    # Retaining the UnraisableHookArgs would pin its traceback, and through it
-    # this test's locals.
+    # Retaining the UnraisableHookArgs would pin its traceback, and through it this test's locals.
     seen = []
     previous_hook = sys.unraisablehook
     sys.unraisablehook = lambda args: seen.append(args.exc_type)
     try:
         con.set_profile_sink(bad)
-        # Query still succeeds.
         assert con.execute("SELECT 1").fetchall() == [(1,)]
     finally:
         sys.unraisablehook = previous_hook
@@ -256,8 +241,8 @@ def test_jsonl_profile_sink_with_info_false(tmp_path, con):
 
 
 def test_jsonl_profile_sink_thread_safe_under_concurrent_writers(tmp_path):
-    # jsonl_profile_sink serializes writes with a lock. A broken lock would show
-    # as interleaved lines, dropped writes or invalid JSON.
+    # jsonl_profile_sink serializes writes with a lock.
+    # A broken lock would show as interleaved lines, dropped writes or invalid JSON.
     import json
     import threading
 

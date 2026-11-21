@@ -183,7 +183,6 @@ def test_infer_only_return_type(con):
     def neg(x: float) -> float:
         return -x
 
-    # Explicit parameters, inferred return_type.
     con.create_function("neg", neg, parameters=["DOUBLE"])
     [(v,)] = con.sql("SELECT neg(CAST(2.0 AS DOUBLE))").fetchall()
     assert v == -2.0
@@ -194,7 +193,6 @@ def test_infer_only_parameters(con):
     def neg(x: float) -> float:
         return -x
 
-    # Inferred parameters, explicit return_type.
     con.create_function("neg", neg, return_type="DOUBLE")
     [(v,)] = con.sql("SELECT neg(CAST(2.0 AS DOUBLE))").fetchall()
     assert v == -2.0
@@ -283,9 +281,6 @@ def test_works_across_chunk_boundaries(con):
     np.testing.assert_array_equal(arr, np.arange(n, dtype=np.int64) ** 2)
 
 
-# ── volatile / special_handling / init=state ─────────────────────────────────
-
-
 def test_volatile_function_runs(con):
     # Smoke test: volatile=True registers and a query against the function runs.
     con.create_function(
@@ -300,8 +295,7 @@ def test_volatile_function_runs(con):
 
 
 def test_volatile_not_constant_folded(con):
-    # Without volatile, the optimizer may evaluate two calls with the same
-    # literal once.
+    # Without volatile, the optimizer may evaluate two calls with the same literal once.
     calls = [0]
 
     def stamp(x):
@@ -322,8 +316,7 @@ def test_volatile_not_constant_folded(con):
 
 
 def test_special_handling_observes_null_input(con):
-    # special_handling lets the UDF see the mask and return a value for a NULL
-    # input, here 0.
+    # special_handling lets the UDF see the mask and return a value for a NULL input, here 0.
     con.execute("CREATE TABLE t (x BIGINT)")
     con.execute("INSERT INTO t VALUES (1), (NULL), (3)")
 
@@ -393,9 +386,9 @@ def test_special_handling_dict_style(con):
 
 
 def test_init_state_threads_through_call(con):
-    # init='s return value is the UDF's first argument on every call. Per-thread
-    # isolation goes untested, since a unit test can't force DuckDB to
-    # parallelize a query deterministically.
+    # init='s return value is the UDF's first argument on every call.
+    # Per-thread isolation goes untested.
+    # A unit test can't force DuckDB to parallelize a query deterministically.
 
     def factory():
         return {"calls": 0}
@@ -418,8 +411,8 @@ def test_init_state_threads_through_call(con):
 
 
 def test_init_state_persists_across_chunks():
-    # More than STANDARD_VECTOR_SIZE rows span several chunks, across which
-    # per-thread state must persist.
+    # More than STANDARD_VECTOR_SIZE rows span several chunks.
+    # Per-thread state must persist across them.
     n = 5000
     con = ducky.connect("", threads=1)
 
@@ -539,15 +532,14 @@ def test_special_handling_state_and_mask_combine(con):
         volatile=True,
     )
     rows = sorted(r[0] for r in con.sql("SELECT fillnc(x) FROM t").fetchall())
-    # Non-null values pass through (1, 3, 5), and the NULL slots get the running
-    # NULL count, whose exact values depend on chunk order.
+    # Non-null values pass through (1, 3, 5), and the NULL slots get the running NULL count.
+    # Its exact values depend on chunk order.
     assert {1, 3, 5}.issubset(set(rows))
     assert any(r >= 1 and r not in (1, 3, 5) for r in rows)
 
 
 def test_constant_arguments(con):
-    # Constant arguments arrive unflattened, so with only constants the UDF runs
-    # for a single row.
+    # Constant arguments arrive unflattened, so with only constants the UDF runs for a single row.
     con.create_function(
         "add", lambda a, b: a + b, parameters=["BIGINT", "BIGINT"], return_type="BIGINT"
     )

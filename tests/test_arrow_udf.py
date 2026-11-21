@@ -9,8 +9,6 @@ import pytest
 
 import ducky
 
-# ── Default calling convention: positional pa.Array args ──────────────────
-
 
 def test_varchar_in_out(con):
     con.create_arrow_function("up", pc.utf8_upper, parameters=["VARCHAR"], return_type="VARCHAR")
@@ -73,8 +71,6 @@ def test_decimal_round_trip(con):
 
 
 def test_widened_return_is_cast_to_declared_type(con):
-    """Cast widened Arrow results to the declared DuckDB type."""
-
     def add_tax(x):
         return pc.multiply(x, pa.scalar(Decimal("1.10"), type=pa.decimal128(5, 2)))
 
@@ -103,9 +99,6 @@ def test_chunk_boundary(con):
     np.testing.assert_array_equal(arr, expected)
 
 
-# ── Dict-style calling convention ─────────────────────────────────────────
-
-
 def test_dict_named_params(con):
 
     def concat(cols):
@@ -117,9 +110,6 @@ def test_dict_named_params(con):
     )
     [(v,)] = con.sql("SELECT join_dash('foo', 'bar')").fetchall()
     assert v == "foo-bar"
-
-
-# ── record_batch=True calling convention ──────────────────────────────────
 
 
 def test_record_batch_mode(con):
@@ -150,9 +140,6 @@ def test_record_batch_schema_names_with_dict_params(con):
     )
     [(v,)] = con.sql("SELECT join_dash_rb('foo', 'bar')").fetchall()
     assert v == "foo-bar"
-
-
-# ── Error cases ────────────────────────────────────────────────────────────
 
 
 def test_empty_parameters_errors(con):

@@ -43,8 +43,7 @@ def main() -> None:
     t0 = time.perf_counter()
     cols = list(FEATURE_EXPRS)
     select_cols = ", ".join(f"{expr} AS {name}" for name, expr in FEATURE_EXPRS.items())
-    # Same hash-bucket split as ducky._dataset._compile_sql (seed=0), so both
-    # scripts partition rows the same way.
+    # Same hash-bucket split as ducky._dataset._compile_sql (seed=0), so both scripts split alike.
     bucket_expr = f"(hash(row_number() OVER () + 0) % {N_BUCKETS})"
     raw = con.execute(
         f"SELECT {select_cols}, {TARGET_EXPR} AS y, {bucket_expr} AS _bucket FROM {TABLE}"

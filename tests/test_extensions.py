@@ -27,8 +27,8 @@ def test_load_after_close_raises(con):
 
 
 def test_single_quote_in_path_is_escaped(con):
-    # A single quote must not break the `LOAD '<path>'` literal, so the failure
-    # is an IO error, never a parser error.
+    # A single quote must not break the `LOAD '<path>'` literal.
+    # The failure is then an IO error, never a parser error.
     with pytest.raises(ducky.Error) as exc:
         con.load_extension("/tmp/we'ird.duckdb_extension")
     assert "Parser" not in str(exc.value)
@@ -36,8 +36,7 @@ def test_single_quote_in_path_is_escaped(con):
 
 
 def test_allow_unsigned_extensions_reaches_open_config():
-    # allow_unsigned_extensions can only be set when opening, so it must reach
-    # the config before open.
+    # allow_unsigned_extensions can only be set at open, so it must reach the config before then.
     con = ducky.connect(allow_unsigned_extensions=True)
     assert con.execute("SELECT current_setting('allow_unsigned_extensions')").fetchone() == (True,)
 
@@ -47,8 +46,7 @@ def test_default_connect_is_signed_only(con):
 
 
 def test_icu_statically_linked(con):
-    # icu is linked statically, as in duckdb-python, so the TimeZone setting
-    # works without loading anything.
+    # icu is statically linked, as in duckdb-python, so the TimeZone setting works without a LOAD.
     loaded = {
         name
         for (name,) in con.execute(
@@ -69,18 +67,16 @@ def test_icu_statically_linked(con):
     ),
 )
 def test_load_external_unsigned_extension(con):
-    # DuckDB's build links every extension it builds statically, so a loadable
-    # one has to be built separately against the pin and passed in
-    # DUCKY_EXT_BINARY.
+    # DuckDB's build links every extension it builds statically.
+    # A loadable one has to be built separately against the pin and passed in DUCKY_EXT_BINARY.
     binary = os.environ["DUCKY_EXT_BINARY"]
 
-    # Self-built binaries are unsigned: the default (signed-only) connection must
-    # reject this one before it ever dlopen's.
+    # Self-built binaries are unsigned.
+    # The default (signed-only) connection must reject this one before it ever dlopen's.
     signed_only = con
     with pytest.raises(ducky.Error):
         signed_only.load_extension(binary)
 
-    # With allow_unsigned_extensions it loads, since its metadata was stamped
-    # from the same build.
+    # With allow_unsigned_extensions it loads, since its metadata was stamped from the same build.
     con = ducky.connect(allow_unsigned_extensions=True)
     con.load_extension(binary)

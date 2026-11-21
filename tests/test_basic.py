@@ -28,8 +28,7 @@ def test_fetchone_and_fetchmany(con):
 
 
 def test_fetchall_spans_chunks_and_repeats(con):
-    # More than STANDARD_VECTOR_SIZE rows, so the pre-sized fetchall list crosses
-    # chunk boundaries.
+    # More than STANDARD_VECTOR_SIZE rows, so the pre-sized fetchall list crosses chunk boundaries.
     result = con.sql("SELECT * FROM range(5000) t(i)")
     rows = result.fetchall()
     assert len(rows) == 5000

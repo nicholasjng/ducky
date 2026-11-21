@@ -26,8 +26,7 @@ std::string lowercase(const std::string& s) {
     return out;
 }
 
-// Heap-allocated so DuckDB's void* and destroy callback can carry a strong
-// reference.
+// Heap-allocated so DuckDB's void* and destroy callback can carry a strong reference.
 using RegistryRef = std::shared_ptr<ArrowRegistry>;
 
 void registry_ref_destroy(void* ptr) { delete (RegistryRef*)ptr; }
@@ -38,9 +37,10 @@ duckdb_v2_opaque registry_ref(const std::shared_ptr<ArrowRegistry>& reg) {
 
 ArrowRegistry* registry_of(void* user_data) { return ((RegistryRef*)user_data)->get(); }
 
-// Immutable after bind. The statement cache and PreparedStatements re-execute
-// a plan, so nothing consumable (the stream, its cursor) may live here. That
-// goes in ArrowScanState.
+// Immutable after bind.
+// The statement cache and PreparedStatements re-execute a plan.
+// Nothing consumable (the stream, its cursor) may therefore live here.
+// That goes in ArrowScanState.
 struct ArrowScanBind {
     std::string key;                   // registry key (lowercased name)
     ArrowRegistry* reg = nullptr;      // kept alive by the table function's user data
@@ -50,17 +50,16 @@ struct ArrowScanBind {
 
 void arrow_scan_bind_destroy(void* ptr) { delete (ArrowScanBind*)ptr; }
 
-// Batches are pulled one at a time by whichever worker needs the next window,
-// so a LIMIT stops reading early and memory stays bounded to the batches still
-// being emitted. Workers convert vector-size windows of the current batch in
-// parallel without the GIL, each with its own importer.
+// Batches are pulled one at a time by whichever worker needs the next window.
+// A LIMIT then stops reading early, and memory stays bounded to the batches being emitted.
+// Workers convert vector-size windows of the current batch in parallel without the GIL.
+// Each worker has its own importer.
 struct ArrowScanState {
     std::mutex mu;
     nb::object capsule;                  // owns the stream, dropped under the GIL
     ArrowArrayStream* stream = nullptr;  // borrowed from capsule
     ArrowSchema schema{};                // the stream's, owned
-    // The source column of each output column, and their schema, a view of
-    // `schema`.
+    // The source column of each output column, and their schema, a view of `schema`.
     std::vector<idx_t> projection;
     std::vector<ArrowSchema*> projected_children;
     ArrowSchema projected{};
@@ -88,8 +87,8 @@ void arrow_scan_local_destroy(void* ptr) { delete (ArrowScanLocal*)ptr; }
                      (m ? std::string(": ") + m : ""));
 }
 
-// With `consume`, a one-shot source is marked as read so a second read raises
-// instead of returning nothing. Requires the GIL.
+// `consume` marks a one-shot source as read, so a second read raises instead of being empty.
+// Requires the GIL.
 nb::object source_stream(ArrowRegistry* reg, const std::string& key, bool consume,
                          ArrowArrayStream*& out) {
     nb::object object, capsule;
@@ -149,8 +148,8 @@ ArrowArray project_array(ArrowArray& source, const std::vector<idx_t>& columns) 
     return view;
 }
 
-// A released array at the end. Requires the scan state's lock, and takes the
-// GIL only while the producer runs.
+// A released array at the end.
+// Requires the scan state's lock, and takes the GIL only while the producer runs.
 ArrowArray next_window(ArrowScanState& s) {
     while (!s.current || s.next_offset >= (idx_t)s.current->length) {
         s.current.reset();
@@ -203,8 +202,8 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
         bind->key = scan_key(info);
         bind->reg = registry_of(user_data);
 
-        // Only the schema is read here: a one-shot source must keep its
-        // batches for the scan, and resolving the column types needs no data.
+        // Only the schema is read here, since resolving the column types needs no data.
+        // A one-shot source must keep its batches for the scan.
         ArrowArrayStream* stream = nullptr;
         nb::object capsule = source_stream(bind->reg, bind->key, /*consume=*/false, stream);
         ArrowSchema schema{};
@@ -253,8 +252,7 @@ void arrow_scan_init(duckdb_v2_table_function_init_global_info_handle info,
         auto* b = (ArrowScanBind*)bind_data;
         auto state = std::make_unique<ArrowScanState>();
         ArrowScanState* s = state.get();
-        // Fresh stream per execution, looked up again so a re-registered
-        // source is picked up.
+        // Fresh stream per execution, looked up again so a re-registered source is picked up.
         s->capsule = source_stream(b->reg, b->key, /*consume=*/true, s->stream);
         ArrowSchema& schema = s->schema;
         if (s->stream->get_schema(s->stream, &schema) != 0) {
@@ -342,17 +340,16 @@ void arrow_scan_function(duckdb_v2_table_function_exec_info_handle info,
             }
             if (!window.release) return;  // an empty output ends the scan
             ArrayRelease window_guard{&window};
-            // Consumed for a zero-copy import, and flushed so that no chunk
-            // joins two windows, which would copy.
+            // Consumed for a zero-copy import.
+            // Flushed so that no chunk joins two windows, which would copy.
             e.check(duckdb_v2_arrow_importer_append(local->importer, &window, /*consume=*/true,
                                                     /*flush=*/true, e.out()),
                     failed);
         }
 
-        // Zero-copy emit: the output vectors share the chunk's buffers, whose
-        // flat vectors (for primitive types) are views of the Arrow batch's
-        // own. Sharing a buffer shares its size, which the engine reads off
-        // the first vector.
+        // Zero-copy emit: the output vectors share the chunk's buffers.
+        // For primitive types, the chunk's flat vectors are views of the Arrow batch's own.
+        // Sharing a buffer shares its size, which the engine reads off the first vector.
         duckdb_v2_data_chunk_handle output = nullptr;
         DUCKDB_V2_ERROR code =
             duckdb_v2_table_function_exec_get_output_chunk(info, &output, e.out());
@@ -369,8 +366,8 @@ void arrow_scan_function(duckdb_v2_table_function_exec_info_handle info,
     });
 }
 
-// Runs during planning and touches only the map structure, not Python objects,
-// so it needs no GIL.
+// Runs during planning and touches only the map structure, not Python objects.
+// It therefore needs no GIL.
 void arrow_replacement_scan(duckdb_v2_replacement_scan_info_handle info,
                             duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     report(err, [&] {
@@ -412,8 +409,8 @@ void arrow_replacement_scan(duckdb_v2_replacement_scan_info_handle info,
     });
 }
 
-// Readers and query results yield their batches once, while tables and data
-// frames can be streamed again for every scan.
+// Readers and query results yield their batches once.
+// Tables and data frames can be streamed again for every scan.
 bool is_one_shot(nb::handle obj) {
     return nb::hasattr(obj, "read_next_batch") || nb::hasattr(obj, "fetch_chunk");
 }
@@ -447,9 +444,9 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(connection, &factory, err.out()));
-    // Strong references: the function and the replacement scan are catalogued
-    // on the database and can be re-bound (a cached plan, a PreparedStatement)
-    // after the Connection is gone. A setter that fails leaves the data with us.
+    // Strong references: the function and the replacement scan are catalogued on the database.
+    // A cached plan or a PreparedStatement can re-bind them after the Connection is gone.
+    // A setter that fails leaves the data with us.
     auto set_registry = [&](auto setter, auto handle) {
         duckdb_v2_opaque data = registry_ref(reg);
         DUCKDB_V2_ERROR code = setter(handle, &data, err.out());
@@ -485,9 +482,8 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
         check(duckdb_v2_table_function_set_exec_callback(f, &arrow_scan_function, err.out()));
         check(duckdb_v2_table_function_set_projection_pushdown(f, true, err.out()));
         {
-            // Registration takes the client context lock, which a query running
-            // Python callbacks on another thread may hold while it waits for
-            // the GIL.
+            // Registration takes the client context lock.
+            // Another thread's query may hold it while its Python callback waits for the GIL.
             release_gil_if_held release;
             code = duckdb_v2_connection_register_table_function(connection, f, err.out());
         }

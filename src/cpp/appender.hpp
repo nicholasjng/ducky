@@ -58,7 +58,7 @@ class Appender {
     std::vector<duckdb_type> type_ids_;
     std::vector<bool> has_default_;
     std::shared_ptr<DuckDBHandle> connection_;
-    // Guards handle_. Appends and flushes run with the GIL released, so
-    // nb::lock_self alone doesn't keep close() out of them.
+    // Guards handle_.
+    // Appends and flushes release the GIL, so nb::lock_self alone doesn't keep close() out.
     std::mutex mu_;
 };

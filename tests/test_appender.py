@@ -140,9 +140,6 @@ def test_appender_catalog_qualified(con):
     assert con.execute("SELECT * FROM other.t").fetchall() == [(1, "x")]
 
 
-# ── DEFAULT values (append_row + ducky.DEFAULT) ──────────────────────────────
-
-
 def test_appender_default_constant(con):
     con.execute("CREATE TABLE t (id INTEGER DEFAULT 42, name VARCHAR)")
     with con.appender("t") as app:
@@ -166,8 +163,7 @@ def test_appender_default_on_column_without_default_raises(con):
 
 
 def test_appender_default_non_foldable_surfaces_duckdb_error(con):
-    # Sequence defaults aren't foldable, and DuckDB's own message beats a generic
-    # failure.
+    # Sequence defaults aren't foldable, and DuckDB's own message beats a generic failure.
     con.execute("CREATE SEQUENCE seq START 100")
     con.execute("CREATE TABLE t (id INTEGER DEFAULT nextval('seq'), v INTEGER)")
     with con.appender("t") as app, pytest.raises(ducky.Error, match="not supported"):
@@ -178,9 +174,6 @@ def test_default_sentinel_is_singleton_and_not_constructible():
     assert repr(ducky.DEFAULT) == "ducky.DEFAULT"
     with pytest.raises(TypeError):
         type(ducky.DEFAULT)()
-
-
-# ── Arrow ingest (append_arrow) ──────────────────────────────────────────────
 
 
 def test_append_arrow_table_stream(con):
@@ -231,8 +224,7 @@ def test_append_arrow_struct(con):
 
 
 def test_append_arrow_from_ducky_result(con):
-    # A ducky Result is an Arrow stream, so it copies within the database
-    # without materializing in Python.
+    # A Result is an Arrow stream, so it copies within the database without materializing in Python.
     con.execute("CREATE TABLE t (i BIGINT)")
     with con.appender("t") as app:
         app.append_arrow(con.sql("SELECT i FROM range(100) t(i)"))

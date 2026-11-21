@@ -40,14 +40,14 @@ class Chunk {
     // (rows, *dims) for a fixed-size ARRAY, so tensors need no reshape.
     nb::object column(nb::object key, nb::handle owner);
 
-    // Lets callers that hold indices (Result::fetch_numpy_chunk) skip key
-    // resolution. `owner` pins the chunk buffer behind the view.
+    // Lets callers that hold indices (Result::fetch_numpy_chunk) skip key resolution.
+    // `owner` pins the chunk buffer behind the view.
     nb::object column_at(idx_t i, nb::handle owner);
 
     int decimal_scale(nb::object key);
 
-    // Skips NumPy, so frameworks import the buffer directly. Structured types
-    // (HUGEINT, DECIMAL, VARCHAR, ...) have no DLPack layout and raise.
+    // Skips NumPy, so frameworks import the buffer directly.
+    // Structured types (HUGEINT, DECIMAL, VARCHAR, ...) have no DLPack layout and raise.
     nb::object dlpack(nb::object key, nb::handle owner);
 
     nb::object mlx(nb::object key, nb::handle owner);
@@ -55,14 +55,14 @@ class Chunk {
     // The views hold ENUM codes, which index these labels.
     nb::list categories(nb::object key);
 
-    // None without NULLs. Unpacked from DuckDB's bitmap on first access and
-    // cached, since most callers never ask.
+    // None without NULLs.
+    // Unpacked from DuckDB's bitmap on first access and cached, since most callers never ask.
     nb::object validity(nb::object key, nb::handle owner);
 
    private:
     idx_t resolve(nb::object key) const { return schema_->resolve(key); }
-    // False unless the values are one contiguous buffer (a flat column, or an
-    // ARRAY of one), which is what a zero-copy view needs.
+    // False unless the values are one contiguous buffer, which a zero-copy view needs.
+    // A flat column qualifies, and so does an ARRAY of one.
     bool dense(idx_t i, void*& data, nb::dlpack::dtype& dtype, std::vector<size_t>& shape);
     duckdb_vector vector(idx_t i) const { return duckdb_data_chunk_get_vector(chunk_, i); }
     duckdb_logical_type logical_type(idx_t i);

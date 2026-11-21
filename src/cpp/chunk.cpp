@@ -10,8 +10,8 @@
 
 namespace {
 
-// Temporal types map to their integer storage (DATE int32 days, TIMESTAMP int64
-// micros), which keeps their views zero-copy.
+// Temporal types map to their integer storage, which keeps their views zero-copy.
+// DATE is int32 days and TIMESTAMP is int64 micros.
 bool dtype_for(duckdb_type t, nb::dlpack::dtype& out) {
     if (const TypeSpec* spec = typespec_for(t)) {
         out = spec->dtype();
@@ -92,8 +92,7 @@ std::vector<std::string> Chunk::column_types() {
 
 idx_t ChunkSchema::resolve(nb::object key) const {
     if (nb::isinstance<nb::str>(key)) {
-        // PyUnicode's cached UTF-8 saves a copy, so only the probe key and a
-        // miss's error message allocate.
+        // The cached UTF-8 saves a copy, so only the probe key and a miss's error message allocate.
         Py_ssize_t size = 0;
         const char* data = PyUnicode_AsUTF8AndSize(key.ptr(), &size);
         if (!data) throw nb::python_error();

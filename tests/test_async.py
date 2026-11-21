@@ -46,8 +46,8 @@ async def test_aexecute_error_propagates(con):
 
 
 async def test_aexecute_loop_stays_responsive():
-    # A long query must not park the event loop: a concurrent heartbeat keeps
-    # ticking at roughly its own cadence while the query runs off-thread.
+    # A long query must not park the event loop.
+    # A concurrent heartbeat keeps ticking at about its own cadence while the query runs off-thread.
     con = ducky.connect(threads=2)
     ticks = 0
     interval = 0.01
@@ -63,9 +63,9 @@ async def test_aexecute_loop_stays_responsive():
     await con.aexecute("SELECT count(*) FROM range(40_000_000) t(i) WHERE i % 7 = 0")
     elapsed = time.monotonic() - start
     hb.cancel()
-    # Normalized by the query's measured duration rather than a machine-speed
-    # guess: a blocked loop ticks once or twice however long the query takes,
-    # which "ticks > 0" would miss. 50% tolerance absorbs scheduling jitter.
+    # Normalized by the query's measured duration rather than a machine-speed guess.
+    # A blocked loop ticks once or twice however long the query takes, which "ticks > 0" would miss.
+    # 50% tolerance absorbs scheduling jitter.
     expected_min = max(1, int(elapsed / interval * 0.5))
     assert ticks >= expected_min, (
         f"event loop was blocked during the async query: {ticks} ticks over {elapsed:.3f}s "

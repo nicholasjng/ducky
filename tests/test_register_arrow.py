@@ -22,8 +22,7 @@ def test_pyarrow_table(con) -> None:
 def test_multi_shot(con) -> None:
     tbl = pa.Table.from_pydict({"x": list(range(10))})
     con.register_arrow("t", tbl)
-    # Materialized into a table, so the second SELECT sees the same rows rather
-    # than an exhausted stream.
+    # Materialized into a table, so the second SELECT sees the same rows, not an exhausted stream.
     first = con.execute("SELECT sum(x) FROM t").fetchall()
     second = con.execute("SELECT sum(x) FROM t").fetchall()
     assert first == second == [(45,)]
@@ -46,15 +45,14 @@ def test_replace_on_reregister(con) -> None:
 def test_reregister_with_different_schema(con) -> None:
     con.register_arrow("t", pa.Table.from_pydict({"x": [1]}))
     assert con.execute("SELECT * FROM t").fetchall() == [(1,)]
-    # A different shape under the same name must re-plan, not reuse the old
-    # plan's schema.
+    # A different shape under the same name must re-plan, not reuse the old plan's schema.
     con.register_arrow("t", pa.Table.from_pydict({"a": ["u"], "b": [2]}))
     assert con.execute("SELECT * FROM t").fetchall() == [("u", 2)]
 
 
 def test_large_single_batch_sliced_emit(con) -> None:
-    # One batch far beyond STANDARD_VECTOR_SIZE, so every window past row 0 is
-    # a zero-copy slice, including the VARCHAR column's.
+    # One batch far beyond STANDARD_VECTOR_SIZE, so every window past row 0 is a zero-copy slice.
+    # That includes the VARCHAR column's.
     n = 10_000
     tbl = pa.Table.from_pydict(
         {"i": list(range(n)), "s": [f"row-{j}" for j in range(n)]}
@@ -74,8 +72,8 @@ def test_large_single_batch_sliced_emit(con) -> None:
 
 def test_prepared_statement_rescans_arrow_source(con) -> None:
     con.register_arrow("t", pa.Table.from_pydict({"x": [1, 2, 3]}))
-    # Each execution opens a fresh stream from the registered source, so a
-    # plan bound once stays re-executable.
+    # Each execution opens a fresh stream from the registered source.
+    # A plan bound once therefore stays re-executable.
     stmt = con.prepare("SELECT sum(x) FROM t")
     assert stmt.execute().fetchitem() == 6
     assert stmt.execute().fetchitem() == 6
@@ -103,9 +101,6 @@ def test_rejects_non_arrow(con) -> None:
 def test_rejects_bad_name(name: str, con) -> None:
     with pytest.raises(Exception, match=r"(?i)(invalid|empty) table name"):
         con.register_arrow(name, pa.Table.from_pydict({"x": [1]}))
-
-
-# ── Lazy replacement-scan behaviors ──────────────────────────────────────────
 
 
 def test_large_scan_spans_many_slices(con) -> None:

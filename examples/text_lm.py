@@ -11,8 +11,8 @@
 # ///
 """Train a small character-level transformer on text that DuckDB tokenizes.
 
-The language-model step after ``tabular_mlp.py``. DuckDB is the text pipeline
-and the vector store around the model:
+The language-model step after ``tabular_mlp.py``.
+DuckDB is the text pipeline and the vector store around the model:
 
 1. ``read_text`` loads a corpus by glob: the Python standard library's sources;
 2. SQL splits it into characters, builds the vocabulary, and packs the token
@@ -51,7 +51,7 @@ def rows(con: ducky.Connection, query: str, parameters: Any = None) -> list[tupl
 
 
 def prepare(con: ducky.Connection, files: int) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """Tokenize the corpus in SQL; return train windows, validation windows and the vocabulary."""
+    """Tokenizing in SQL keeps the corpus out of Python until it is arrays."""
     glob = sysconfig.get_paths()["stdlib"] + "/*.py"
     script = f"""
         CREATE TABLE docs AS
@@ -59,13 +59,12 @@ def prepare(con: ducky.Connection, files: int) -> tuple[np.ndarray, np.ndarray, 
                parse_filename(filename) AS name, content
         FROM (FROM read_text('{glob}') ORDER BY size DESC LIMIT {files});
 
-        -- One row per character, in order.
         CREATE TABLE chars AS
         SELECT doc, unnest(string_split(content, '')) AS ch,
                generate_subscripts(string_split(content, ''), 1) AS pos
         FROM docs;
 
-        -- Ids by frequency. Id {VOCAB - 1} stands for every rare character.
+        -- Rare characters share id {VOCAB - 1}, which bounds the vocabulary.
         CREATE TABLE vocab AS
         SELECT ch, least(row_number() OVER (ORDER BY count(*) DESC, ch) - 1, {VOCAB - 1}) AS id
         FROM chars GROUP BY ch;
@@ -235,7 +234,7 @@ def sample(next_logits: Any, vocab: list[str], prompt: str, length: int) -> str:
 
 
 def store_embeddings(con: ducky.Connection, token_vectors: np.ndarray) -> None:
-    """Embed each file as the mean of its tokens' vectors and store it in DuckDB."""
+    """The mean of a file's token vectors is a crude embedding, but enough for vector search."""
     counts = con.sql(
         "SELECT doc::INTEGER AS doc, id, count(*)::FLOAT AS n FROM tokens GROUP BY doc, id"
     ).to_numpy()
@@ -244,7 +243,8 @@ def store_embeddings(con: ducky.Connection, token_vectors: np.ndarray) -> None:
     vectors = (histogram / histogram.sum(axis=1, keepdims=True)) @ token_vectors
     vectors -= vectors.mean(axis=0)  # the corpus mean carries no signal
     con.execute(f"CREATE TABLE doc_vectors (doc INTEGER, vec FLOAT[{DIM}])")
-    # A NumPy row binds as a LIST parameter; the cast makes it a FLOAT[d].
+    # A NumPy row binds as a LIST parameter.
+    # The cast makes it a FLOAT[d].
     con.executemany(
         f"INSERT INTO doc_vectors VALUES ($1, $2::FLOAT[{DIM}])",
         [(doc, vec) for doc, vec in enumerate(vectors)],

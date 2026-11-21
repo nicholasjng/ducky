@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # Run pytest under ASAN, UBSAN, or TSAN on macOS.
-# SIP strips DYLD_INSERT_LIBRARIES when a protected binary, such as a system Python launcher, runs in between, so this starts the interpreter behind the venv's python directly.
+# SIP strips DYLD_INSERT_LIBRARIES when a protected binary runs in between.
+# A system Python launcher is one, so this starts the interpreter behind the venv's python.
 #
-# Prerequisites: activate the uv-managed venv (VIRTUAL_ENV set) holding the sanitizer's editable install:
+# Prerequisite: an active uv-managed venv (VIRTUAL_ENV set) with the sanitizer's editable install:
 #     DUCKY_ASAN=1 uv sync --all-groups --reinstall-package=ducky
 #     DUCKY_UBSAN=1 uv sync --all-groups --reinstall-package=ducky
 #     DUCKY_TSAN=1 uv sync --all-groups --reinstall-package=ducky
@@ -59,9 +60,10 @@ PY
 
 RUNTIME="$(clang -print-file-name="libclang_rt.${sanitizer}_osx_dynamic.dylib")"
 
-# At startup the runtime strips itself from DYLD_INSERT_LIBRARIES, and strip_env=0 keeps it for child interpreters.
-# DUCKY_SANITIZER_PRELOAD tells the tests' subprocess_python fixture which runtime to preload into the children it starts.
-# The caller's own options replace the defaults above and, coming later, can turn strip_env back on.
+# At startup the runtime strips itself from DYLD_INSERT_LIBRARIES.
+# strip_env=0 keeps it for child interpreters.
+# DUCKY_SANITIZER_PRELOAD tells the tests' subprocess_python fixture which runtime to preload.
+# The caller's options replace the defaults above and, coming later, can turn strip_env back on.
 export "$options_var=strip_env=0:${!options_var:-$options}"
 DYLD_INSERT_LIBRARIES="$RUNTIME" \
 DUCKY_SANITIZER_PRELOAD="$RUNTIME" \

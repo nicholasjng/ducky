@@ -11,16 +11,17 @@
 # ///
 """Least squares and PCA where DuckDB reduces the data and JAX or MLX solves.
 
-Many matrix problems need the rows only through small sums. For ``d`` columns,
-the Gram matrix ``XᵀX``, the moments ``Xᵀy`` and the covariance are ``d x d``
-numbers, whatever the row count. DuckDB computes them in one parallel scan,
-out of core if it must, and the array library solves a ``d x d`` system:
+Many matrix problems need the rows only through small sums.
+For ``d`` columns, the Gram matrix ``XᵀX``, the moments ``Xᵀy`` and the covariance are
+``d x d`` numbers, whatever the row count.
+DuckDB computes them in one parallel scan, out of core if it must.
+The array library then solves a ``d x d`` system:
 
 1. ridge regression from the normal equations ``(XᵀX + λI) w = Xᵀy``;
 2. PCA from the eigenvectors of the covariance matrix.
 
-Both are checked against the same computation on the full matrix, which
-``ducky.dataset`` loads as one array.
+Both are checked against the same computation on the full matrix.
+``ducky.dataset`` loads that matrix as one array.
 
 Run with ``--backend jax`` or ``--backend mlx``, and ``--rows`` to scale.
 """
@@ -41,7 +42,7 @@ TRUE_W = [round(0.5 * (k - D / 2) + 0.25, 2) for k in range(D)]
 
 
 def make_table(con: ducky.Connection, rows: int) -> None:
-    """Correlated features (each mixes in its left neighbour) and a noisy linear target."""
+    """Correlated features keep the Gram matrix from being diagonal, and known weights check it."""
     base = ", ".join(f"(hash(i, {k}) % 20000) / 10000.0 - 1 AS u{k}" for k in range(D + 1))
     feats = ", ".join(f"u{k} + 0.5 * u{k + 1} AS x{k}" for k in range(D))
     target = " + ".join(f"{w} * x{k}" for k, w in enumerate(TRUE_W))
@@ -53,7 +54,7 @@ def make_table(con: ducky.Connection, rows: int) -> None:
 
 
 def gram_in_sql(con: ducky.Connection) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Return ``XᵀX``, ``Xᵀy``, the column sums and the row count from one scan."""
+    """These sums are all the solvers need from the rows, and one scan computes them."""
     pairs = [(a, b) for a in range(D) for b in range(a, D)]
     sums = [f"sum(x{a} * x{b})" for a, b in pairs]
     sums += [f"sum(x{a} * y)" for a in range(D)]
@@ -68,7 +69,7 @@ def gram_in_sql(con: ducky.Connection) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
 
 def solvers(backend: str) -> tuple[Any, Any]:
-    """Return ``solve(A, b)`` and ``eigh(A)`` for the backend, taking and returning NumPy."""
+    """NumPy goes in and comes out, so the checks in ``main`` do not depend on the backend."""
     if backend == "jax":
         import jax.numpy as jnp
 
@@ -109,11 +110,10 @@ def main() -> None:
     reduced = time.perf_counter() - start
     print(f"{n:,} rows reduced to a {D} x {D} system by DuckDB in {reduced:.2f} s")
 
-    # 1. Ridge regression from the normal equations.
     w = solve(gram / n + RIDGE * np.eye(D), moments / n)
     print(f"ridge: max |w - w_true| = {np.abs(w - np.array(TRUE_W)).max():.4f}")
 
-    # 2. PCA from the covariance matrix: cov = XᵀX / n - mean meanᵀ.
+    # The same sums give the covariance: cov = XᵀX / n - mean meanᵀ.
     mean = totals / n
     cov = gram / n - np.outer(mean, mean)
     values, vectors = eigh(cov)
@@ -121,7 +121,7 @@ def main() -> None:
     explained = values[order] / values.sum()
     print("pca: variance explained by the first 4 components:", np.round(explained[:4], 3))
 
-    # The same from the full matrix, loaded as one (rows, D) float32 array.
+    # The full matrix is loaded only to check the reduced results against it.
     start = time.perf_counter()
     full = ducky.dataset(
         "points",
@@ -139,8 +139,7 @@ def main() -> None:
         f"eigenvalues by {np.abs(values[order] - values_full).max():.1e}"
     )
 
-    # Projecting onto the components is SQL again, as two feature expressions:
-    # nothing but the (rows, 2) result leaves DuckDB.
+    # The projection is two feature expressions, so only the (rows, 2) result leaves DuckDB.
     top = vectors[:, order[:2]]
     components = {
         f"pc{c}": ducky.feature(

@@ -14,7 +14,7 @@ def test_chunks_iterates_all(con):
 
 def test_chunks_terminates(con):
     res = con.sql("SELECT 1 AS x")
-    assert list(res.chunks())  # at least one chunk
+    assert list(res.chunks())
     assert next(res.chunks(), None) is None  # drained
 
 
@@ -94,11 +94,7 @@ def test_to_jax_device(con):
     cpu = jax.devices("cpu")[0]
     res = con.sql("SELECT i FROM range(4) t(i)")
     arrs = res.to_jax(device=cpu)
-    # JAX places the array on the requested device.
     assert list(arrs["i"].devices()) == [cpu]
-
-
-# ── iter_batches_torch / iter_batches_jax ─────────────────────────────────
 
 
 def test_iter_batches_torch_yields_tensors(con):
@@ -129,8 +125,8 @@ def test_iter_batches_torch_via_connection(con):
 
 
 def test_to_torch_goes_through_to_numpy(con, monkeypatch):
-    # to_numpy is measurably faster than accumulating iter_batches_torch chunks,
-    # and a structural check catches a regression to the slow path.
+    # to_numpy is measurably faster than accumulating iter_batches_torch chunks.
+    # A structural check catches a regression to the slow path.
     torch = pytest.importorskip("torch")
     from ducky._core import Result
 
@@ -178,9 +174,6 @@ def test_to_jax_goes_through_to_numpy(con, monkeypatch):
     arrs = con.sql(f"SELECT i FROM range({n}) t(i)").to_jax()
     assert calls == [1]
     np.testing.assert_array_equal(np.asarray(arrs["i"]), np.arange(n))
-
-
-# ── to_mlx / iter_batches_mlx ──────────────────────────────────────────────
 
 
 def test_iter_batches_mlx_yields_arrays(con):

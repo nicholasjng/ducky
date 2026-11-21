@@ -65,8 +65,8 @@ inline void release_window(ArrowArray* array) {
 // The batch owns the columns, so a view's release only marks it released.
 inline void release_column_view(ArrowArray* array) { array->release = nullptr; }
 
-// Sliced as Arrow slices a record batch, so it stays zero-copy: each column's
-// offset and length change, and nested arrays follow their parent's offset.
+// Sliced as Arrow slices a record batch, so it stays zero-copy.
+// Each column's offset and length change, and nested arrays follow their parent's offset.
 inline ArrowArray window_of(const std::shared_ptr<ArrowArray>& batch, idx_t offset, idx_t count) {
     auto* w = new ArrowWindow{batch, {}, {}};
     w->columns.reserve((size_t)batch->n_children);

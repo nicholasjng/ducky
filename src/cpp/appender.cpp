@@ -18,8 +18,8 @@
 
 namespace {
 
-// False for types without a flat NumPy layout (VARCHAR, nested, DECIMAL,
-// HUGEINT, INTERVAL), which take the row path.
+// False for types without a flat NumPy layout (VARCHAR, nested, DECIMAL, HUGEINT, INTERVAL).
+// Those take the row path.
 struct FlatDType {
     nb::dlpack::dtype dtype;
     size_t elem_size;
@@ -46,8 +46,8 @@ std::string quote_ident(const std::string& s) {
     return out;
 }
 
-// The appender API exposes neither names nor DEFAULT-ness, which
-// append_columns({name: ndarray}) and append_row's `ducky.DEFAULT` need.
+// The appender API exposes neither names nor DEFAULT-ness.
+// append_columns({name: ndarray}) and append_row's `ducky.DEFAULT` need them.
 // Generated columns are skipped, since the appender takes no values for them.
 struct TableIntrospection {
     std::vector<std::string> names;
@@ -119,8 +119,7 @@ TableIntrospection introspect_table(duckdb_v2_connection_handle con,
     return out;
 }
 
-// Checking the dtype by hand gives better errors than nanobind's templated
-// reject.
+// Checking the dtype by hand gives better errors than nanobind's templated reject.
 using AnyArray = nb::ndarray<nb::ro, nb::c_contig>;
 
 bool dtype_eq(nb::dlpack::dtype a, nb::dlpack::dtype b) {
@@ -131,17 +130,16 @@ bool dtype_eq(nb::dlpack::dtype a, nb::dlpack::dtype b) {
 
 Appender::Appender(Connection& connection, std::string table, std::optional<std::string> schema,
                    std::optional<std::string> catalog) {
-    // PyDateTimeAPI is static per translation unit, and append_row's temporal
-    // branches use it. Construction precedes every append.
+    // PyDateTimeAPI is static per translation unit, and append_row's temporal branches use it.
+    // Construction precedes every append.
     if (!PyDateTimeAPI) PyDateTime_IMPORT;
     connection_ = connection.open_handle();
     duckdb_connection con = connection_->connection;
 
     duckdb_state state;
     {
-        // Creating, flushing and closing an appender take the client context
-        // lock, which a query running Python callbacks on another thread may
-        // hold while it waits for the GIL.
+        // Creating, flushing and closing an appender take the client context lock.
+        // Another thread's query may hold it while its Python callback waits for the GIL.
         release_gil_if_held release;
         if (catalog) {
             state = duckdb_appender_create_ext(
@@ -199,9 +197,10 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
 }
 
 Appender::~Appender() {
-    // Not close(): a destructor must not throw, and the final implicit flush
-    // can fail (a constraint violation, say). duckdb_appender_destroy closes
-    // and drops its error, so only close() or a `with` block reports it.
+    // Not close(): a destructor must not throw.
+    // The final implicit flush can fail, on a constraint violation, say.
+    // duckdb_appender_destroy closes and drops that error.
+    // Only close() or a `with` block reports it.
     if (handle_) {
         release_gil_if_held release;
         duckdb_appender_destroy(&handle_);
@@ -284,8 +283,8 @@ void Appender::close() {
 
 namespace {
 
-// Converted to the column's exact C type before any of the row reaches DuckDB,
-// so a bad value cannot leave the appender mid-row.
+// Converted to the column's exact C type before any of the row reaches DuckDB.
+// A bad value then cannot leave the appender mid-row.
 struct Staged {
     enum class Kind : uint8_t {
         Null,
@@ -316,8 +315,7 @@ struct Staged {
         double d;
         duckdb_interval interval;
     };
-    // Varchar / Blob: borrowed from the Python object, which append_row's
-    // arguments keep alive.
+    // Varchar / Blob: borrowed from the Python object, which append_row's arguments keep alive.
     const char* data = nullptr;
     idx_t size = 0;
 };
@@ -451,11 +449,10 @@ Staged stage_value(duckdb_type t, nb::handle value, idx_t col, const std::string
             out.size = (idx_t)size;
             return out;
         }
-        // Temporal columns take the matching datetime object, mirroring what
-        // bind_parameters accepts for `INSERT ... VALUES (?)`.
+        // Temporal columns take the matching datetime object.
+        // This mirrors what bind_parameters accepts for `INSERT ... VALUES (?)`.
         case DUCKDB_TYPE_DATE:
-            // datetime.datetime is a date subclass, rejected rather than
-            // silently truncating its time.
+            // datetime.datetime is a date subclass, rejected rather than truncating its time.
             if (!PyDate_Check(raw) || PyDateTime_Check(raw)) {
                 throw_value_error("expected datetime.date, got " + type_name_of(value), t, col,
                                   name);
@@ -553,10 +550,9 @@ void Appender::append_row(nb::args values) {
         throw DuckyError("ducky: append_row expected " + std::to_string(n_cols) + " values, got " +
                          std::to_string(values.size()));
     }
-    // Convert and check every value before appending any: a failure partway
-    // through a row would leave DuckDB's appender mid-row, and the only reset
-    // (duckdb_appender_clear) also drops every row buffered since the last
-    // flush.
+    // Every value is converted and checked before any is appended.
+    // A failure partway through a row would leave DuckDB's appender mid-row.
+    // The only reset, duckdb_appender_clear, also drops every row buffered since the last flush.
     std::vector<Staged> row(n_cols);
     for (idx_t i = 0; i < n_cols; ++i) {
         if (nb::isinstance<DefaultSentinel>(values[i])) {
@@ -569,13 +565,14 @@ void Appender::append_row(nb::args values) {
         }
         row[i] = stage_value(type_ids_[i], values[i], i, names_[i]);
     }
-    // Staged values match their columns' types exactly, so these appends don't
-    // cast and cannot fail on the values. Appending can flush a full buffer,
-    // which takes the client context lock (see the constructor).
+    // Staged values match their columns' types exactly.
+    // These appends therefore don't cast and cannot fail on the values.
+    // Appending can flush a full buffer, which takes the client context lock (see the constructor).
     release_gil_if_held release;
     for (idx_t i = 0; i < n_cols; ++i) {
         if (append_staged(handle_, row[i]) == DuckDBError) {
-            // Unexpected. Resetting the half-written row keeps the appender usable.
+            // Unexpected.
+            // Resetting the half-written row keeps the appender usable.
             duckdb_appender_clear(handle_);
             check_state(DuckDBError, ("append failed at column " + std::to_string(i)).c_str());
         }
@@ -635,8 +632,7 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
             }
             AnyArray m = nb::cast<AnyArray>(val);
             nb::dlpack::dtype mdt = m.dtype();
-            // Check bits too: wider unsigned dtypes share the uint8 type code
-            // and would be misread bytewise.
+            // Wider unsigned dtypes share the uint8 type code and would be misread bytewise.
             if (m.ndim() != 1 || mdt.bits != 8 ||
                 (mdt.code != nb::dtype<bool>().code && mdt.code != nb::dtype<uint8_t>().code)) {
                 throw DuckyError("ducky: mask for '" + name + "' must be 1-D bool/uint8");
@@ -659,8 +655,8 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
         append_column_slices(present, col_arrays, mask_arrays, mask_present, n_rows);
         return;
     }
-    // Restrict the appender to the given columns so the others take their
-    // DEFAULT (or NULL). Changing the active columns flushes buffered rows.
+    // Restrict the appender to the given columns so the others take their DEFAULT (or NULL).
+    // Changing the active columns flushes buffered rows.
     duckdb_state state;
     {
         release_gil_if_held release;
@@ -694,8 +690,8 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
     types.reserve(present.size());
     for (idx_t i : present) types.push_back(types_[i]);
 
-    // One chunk serves every slice: duckdb_append_data_chunk copies the data,
-    // and duckdb_data_chunk_reset restores capacity and all-valid masks.
+    // One chunk serves every slice, since duckdb_append_data_chunk copies the data.
+    // duckdb_data_chunk_reset restores capacity and all-valid masks.
     duckdb_data_chunk chunk = duckdb_create_data_chunk(types.data(), (idx_t)types.size());
     for (int64_t offset = 0; offset < n_rows; offset += (int64_t)vec_size) {
         idx_t this_n = (idx_t)std::min<int64_t>(vec_size, n_rows - offset);
@@ -742,8 +738,8 @@ void Appender::append_arrow(nb::object source) {
     duckdb_connection con = connection_->connection;
     if (!con) throw DuckyError("ducky: the appender's connection is closed");
 
-    // duckdb_data_chunk_from_arrow takes the array's buffers, so its release is
-    // nulled to keep the caller's guard or capsule from freeing them again.
+    // duckdb_data_chunk_from_arrow takes the array's buffers.
+    // Its release is nulled so the caller's guard or capsule does not free them again.
     auto append_rows = [&](duckdb_arrow_converted_schema converted, ArrowArray* array) {
         std::string err;
         duckdb_data_chunk chunk = nullptr;
@@ -756,9 +752,8 @@ void Appender::append_arrow(nb::object source) {
         duckdb_destroy_data_chunk(&chunk);
         check_state(st, "appending an Arrow batch failed");
     };
-    // Appending a chunk that needs a cast goes through a vector-size buffer, so
-    // a longer batch goes in as zero-copy windows of at most
-    // duckdb_vector_size() rows.
+    // Appending a chunk that needs a cast goes through a vector-size buffer.
+    // A longer batch therefore goes in as zero-copy windows of at most duckdb_vector_size() rows.
     auto append_batch = [&](duckdb_arrow_converted_schema converted, ArrowArray* array) {
         // Appending can flush a full buffer (see the constructor).
         release_gil_if_held release;
@@ -777,8 +772,7 @@ void Appender::append_arrow(nb::object source) {
     };
 
     if (nb::hasattr(source, "__arrow_c_stream__")) {
-        // The capsule owns the stream, but the schema and batches it hands out
-        // are ours, hence the guards below.
+        // The capsule owns the stream, but its schema and batches are ours, hence the guards below.
         nb::object capsule = source.attr("__arrow_c_stream__")();
         auto* stream = (ArrowArrayStream*)PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream");
         if (!stream) {
@@ -813,9 +807,8 @@ void Appender::append_arrow(nb::object source) {
             append_batch(conv.schema, &array);
         }
     } else if (nb::hasattr(source, "__arrow_c_array__")) {
-        // The schema and array capsules release their structs when `pair` drops,
-        // so there are no guards here. append_batch nulls the array's release
-        // once it has consumed it, which the capsule honors.
+        // No guards here: the schema and array capsules release their structs when `pair` drops.
+        // append_batch nulls the array's release once it has consumed it, which the capsule honors.
         nb::tuple pair = nb::cast<nb::tuple>(source.attr("__arrow_c_array__")());
         auto* schema = (ArrowSchema*)PyCapsule_GetPointer(pair[0].ptr(), "arrow_schema");
         auto* array = (ArrowArray*)PyCapsule_GetPointer(pair[1].ptr(), "arrow_array");

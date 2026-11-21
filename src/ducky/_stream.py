@@ -50,10 +50,10 @@ class Shuffle:
 def shuffle(buffer: int | Literal["global"] = 64, *, seed: int = 0) -> Shuffle:
     """Shuffle within a buffer of ``buffer`` batches, or ``"global"``-ly.
 
-    A buffer is cheap but only mixes rows that arrive close together. A global
-    shuffle sorts every epoch by a hash of each row and the epoch: exact, and
-    DuckDB spills the sort to disk when it does not fit in memory, but it costs
-    a full sort per epoch.
+    A buffer is cheap but only mixes rows that arrive close together.
+    A global shuffle sorts every epoch by a hash of each row and the epoch.
+    That is exact, and DuckDB spills the sort to disk when it does not fit in memory.
+    But it costs a full sort per epoch.
     """
     if buffer == "global":
         return Shuffle(buffer=None, seed=seed)
@@ -63,8 +63,10 @@ def shuffle(buffer: int | Literal["global"] = 64, *, seed: int = 0) -> Shuffle:
 
 
 def _auto_shard() -> tuple[int, int, bool]:
-    """This process's (rank, world size) across DDP ranks and DataLoader
-    workers, and whether there are several DDP ranks, which even_shards needs."""
+    """This process's (rank, world size) across DDP ranks and DataLoader workers.
+
+    The third item is whether there are several DDP ranks, which even_shards needs.
+    """
     torch = sys.modules.get("torch")
     if torch is None:  # nothing to shard across without torch
         return 0, 1, False
@@ -84,9 +86,10 @@ def _auto_shard() -> tuple[int, int, bool]:
 class _Batcher:
     """Cut blocks of rows into batches, optionally through a shuffle buffer.
 
-    Rows wait in preallocated host arrays. Without shuffling, a batch is the
-    oldest ``batch_size`` rows. With a buffer of ``capacity`` rows, a batch is
-    drawn at random once the buffer is full, and the newest rows fill the holes.
+    Rows wait in preallocated host arrays.
+    Without shuffling, a batch is the oldest ``batch_size`` rows.
+    With a buffer of ``capacity`` rows, a batch is drawn at random once the buffer is full.
+    The newest rows then fill the holes.
     """
 
     def __init__(
@@ -155,9 +158,8 @@ class _Batcher:
         bs, n = self.batch_size, self.n
         picked = np.sort(self.rng.choice(n, bs, replace=False))
         out = {name: buf[picked] for name, buf in self.bufs.items()}
-        # The unpicked rows among the last `bs` fill the picked rows' holes
-        # below them, which keeps the buffer contiguous. Both sets have the same
-        # size.
+        # Unpicked rows among the last `bs` fill the holes below them, so the buffer stays dense.
+        # Both sets have the same size.
         tail = n - bs
         holes = picked[picked < tail]
         picked_in_tail = np.zeros(bs, dtype=bool)
@@ -240,8 +242,10 @@ def _to_backend(batch: dict[str, np.ndarray], backend: str, device: Any) -> dict
 
 
 def _register_with_torch() -> None:
-    """DataLoader requires an ``IterableDataset`` of iterable inputs, but ducky
-    doesn't import torch itself, so streams register once torch is in use."""
+    """DataLoader requires an ``IterableDataset`` of iterable inputs.
+
+    ducky doesn't import torch itself, so streams register once torch is in use.
+    """
     if "torch" in sys.modules:
         import torch.utils.data
 
@@ -249,12 +253,13 @@ def _register_with_torch() -> None:
 
 
 class Stream[ArrayT: AbstractArray]:
-    """Batches of one fold, streamed from the source. Iterate once per epoch.
+    """Batches of one fold, streamed from the source.
 
-    :attr:`categories` holds each category field's categories, indexed by its
-    codes. Each full pass advances :attr:`epoch`, which reseeds the shuffle. Under
-    DataLoader workers, call :meth:`set_epoch` every epoch instead: workers
-    iterate copies, so the stream itself never sees an epoch end.
+    Iterate once per epoch.
+    :attr:`categories` holds each category field's categories, indexed by its codes.
+    Each full pass advances :attr:`epoch`, which reseeds the shuffle.
+    Under DataLoader workers, call :meth:`set_epoch` every epoch instead.
+    Workers iterate copies, so the stream itself never sees an epoch end.
     """
 
     def __init__(
@@ -307,8 +312,7 @@ class Stream[ArrayT: AbstractArray]:
         self._batch = 0  # yielded this epoch
         self._resume = 0  # to skip, set by load_state_dict
         self._plans: dict[tuple[int, bool], tuple[list[str] | None, int | None]] = {}
-        # Computed here, so DataLoader workers inherit them instead of each
-        # scanning the source again.
+        # Computed here, so DataLoader workers inherit them instead of each rescanning the source.
         source_sql = _quote_literal(source)
         train = self._in_fold("train") if "train" in self._ranges else None
         conn, own = self._connect()
@@ -332,9 +336,11 @@ class Stream[ArrayT: AbstractArray]:
         return {"epoch": self.epoch, "batch": self._batch}
 
     def load_state_dict(self, state: dict[str, int]) -> None:
-        """Resume where :meth:`state_dict` was taken. The next iteration skips
-        the batches already yielded (reading, not training on, them). Without
-        it, an iteration cut short is not resumed: the next starts its epoch over."""
+        """Resume where :meth:`state_dict` was taken.
+
+        The next iteration skips the batches already yielded (reading, not training on, them).
+        Without it, an iteration cut short is not resumed: the next starts its epoch over.
+        """
         self.epoch = int(state["epoch"])
         self._batch = self._resume = int(state["batch"])
 
@@ -363,8 +369,7 @@ class Stream[ArrayT: AbstractArray]:
     def _connect(self) -> tuple[Connection, bool]:
         if self._con is not None:
             return self._con, False
-        # At the default read-ahead (10 MiB), wide rows such as embeddings
-        # stream mostly single-threaded.
+        # At the default 10 MiB read-ahead, wide rows like embeddings stream mostly single-threaded.
         con = connect()
         con.execute(f"SET streaming_buffer_size = {_quote_literal(self.read_ahead)}")
         return con, True
@@ -446,8 +451,10 @@ class Stream[ArrayT: AbstractArray]:
         return [counts.get(rank, 0) for rank in range(by_hash)]
 
     def _plan(self, con: Connection, world: int, even: bool) -> tuple[list[str] | None, int | None]:
-        """How ``world`` shards read the fold: their files, if by file, and the
-        rows each yields, if even. Decided once per world size."""
+        """How ``world`` shards read the fold: their files, if by file, and each one's rows if even.
+
+        Decided once per world size.
+        """
         if (world, even) in self._plans:
             return self._plans[world, even]
         files = self._shard_files(con, world)
@@ -655,29 +662,27 @@ def stream(
 ) -> Stream[Any]:
     """Stream one fold of a DuckDB-readable source as ``{field: array}`` batches.
 
-    Fields, splits, and standardization work as in :func:`dataset`, and with
-    the same ``split`` and ``key`` assign rows to the same folds, but rows are
-    read per epoch instead of held in memory.
+    Fields, splits, and standardization work as in :func:`dataset`.
+    The same ``split`` and ``key`` assign rows to the same folds.
+    Rows are read per epoch instead of held in memory.
 
-    ``shard=(rank, world_size)`` reads only every ``world_size``-th share of
-    the fold. By default it comes from ``torch.distributed`` and DataLoader
-    workers. Shards hash each row's identity, so every shard scans the whole
-    source, except that with a ``key`` and at least ``world_size`` Parquet files
-    each shard reads only its own files.
+    ``shard=(rank, world_size)`` reads only every ``world_size``-th share of the fold.
+    By default it comes from ``torch.distributed`` and DataLoader workers.
+    Shards hash each row's identity, so every shard scans the whole source.
+    With a ``key`` and at least ``world_size`` Parquet files, each shard reads only its own files.
 
-    ``even_shards`` trims every shard to the rows of the smallest, counted once
-    per stream, so that all ranks take the same number of steps, as DDP
-    requires. It defaults to True for an explicit ``shard`` or several
-    ``torch.distributed`` ranks, and to False for DataLoader workers alone,
-    whose batches the loader merges anyway. The trimmed rows are the last ones
-    read, so without a global shuffle they are the same every epoch. Even
-    shards read their own files only if the files hold nearly equal rows.
+    ``even_shards`` trims every shard to the rows of the smallest, counted once per stream.
+    All ranks then take the same number of steps, as DDP requires.
+    It defaults to True for an explicit ``shard`` or several ``torch.distributed`` ranks.
+    It defaults to False for DataLoader workers alone, whose batches the loader merges anyway.
+    The trimmed rows are the last ones read, so they repeat every epoch without a global shuffle.
+    Even shards read their own files only if the files hold nearly equal rows.
 
     ``prefetch`` batches are prepared on a background thread (0 disables it).
-    Each iteration opens its own connection, on which DuckDB executes up to
-    ``read_ahead`` of results ahead of the reader. A stream on a given ``con``
-    keeps that connection's settings instead, and any other statement run on
-    it meanwhile closes the stream.
+    Each iteration opens its own connection.
+    On it, DuckDB executes up to ``read_ahead`` of results ahead of the reader.
+    A stream on a given ``con`` keeps that connection's settings instead.
+    Any other statement run on that connection meanwhile closes the stream.
     """
     if backend not in _BACKENDS:
         raise ValueError(f"unknown backend {backend!r}; supported backends: {list(_BACKENDS)}")

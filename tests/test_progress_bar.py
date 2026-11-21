@@ -41,9 +41,8 @@ def test_progress_bar_runs_query_and_finalizes():
 
 
 def test_progress_bar_renders_live_progress():
-    # close() always renders 100%, so a broken poll loop would pass a test of
-    # the final render alone. A table scan with threads=1 reports monotonic
-    # progress, which range() doesn't.
+    # close() always renders 100%, so a broken poll loop would pass a final-render-only test.
+    # A table scan with threads=1 reports monotonic progress, which range() doesn't.
     con = ducky.connect(threads=1)
     con.execute("CREATE TABLE t AS SELECT i FROM range(30_000_000) t(i)")
     out = io.StringIO()

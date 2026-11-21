@@ -16,8 +16,8 @@ class Connection;
 struct ArrowSource {
     // Reusable sources (tables, data frames) are re-streamed for every scan.
     nb::object object;
-    // One-shot sources (readers, query results) yield their batches once, so the
-    // capsule is taken at registration and `consumed` lets a second scan raise.
+    // One-shot sources (readers, query results) yield their batches once.
+    // The capsule is therefore taken at registration, and `consumed` lets a second scan raise.
     nb::object stream;
     bool consumed = false;
 };
@@ -31,8 +31,7 @@ struct ArrowRegistry {
     ~ArrowRegistry();
 
     std::mutex mu;
-    // Keyed by the lowercased name: DuckDB resolves table names
-    // case-insensitively.
+    // Keyed by the lowercased name: DuckDB resolves table names case-insensitively.
     tsl::robin_map<std::string, ArrowSource> sources;
 };
 

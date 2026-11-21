@@ -120,9 +120,8 @@ def test_bind_unsupported_type(con):
         con.execute("SELECT ?", [object()])
 
 
-# Integers bind at the width the plan assumed (see V2Parameters in
-# connection.cpp), since a BIGINT bound to an INTEGER parameter would make
-# DuckDB bind and plan again on every execute.
+# Integers bind at the width the plan assumed (see V2Parameters in connection.cpp).
+# A BIGINT bound to an INTEGER parameter would make DuckDB bind and plan again on every execute.
 
 
 def test_bind_int_widths_roundtrip(con):

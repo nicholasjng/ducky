@@ -72,9 +72,8 @@ def arrow_reader(
         raise ValueError("rows_per_batch must be positive")
     import pyarrow as pa
 
-    # _query runs the cached statement without replacing the connection's
-    # current result (what con.fetchall() reads). The reader streams: a later
-    # statement on the connection closes it, and reading it then raises.
+    # _query leaves the connection's current result (what con.fetchall() reads) in place.
+    # The reader streams: a later statement on the connection closes it, and reading then raises.
     result = con._query(query, parameters, streaming=True)
     chunk_reader = pa.RecordBatchReader._import_from_c_capsule(result._arrow_chunk_stream())
 
@@ -124,8 +123,7 @@ def pl(source: ArrowSource, lazy: bool = False) -> polars.DataFrame | polars.Laz
     """Return ``source`` as a polars ``DataFrame`` (or ``LazyFrame`` if ``lazy``)."""
     import polars
 
-    # Not polars.from_arrow: since polars 2.0 it turns any non-pyarrow Arrow
-    # stream into a struct Series.
+    # Since polars 2.0, polars.from_arrow turns a non-pyarrow Arrow stream into a struct Series.
     frame = polars.DataFrame(source)
     return frame.lazy() if lazy else frame
 
@@ -253,7 +251,10 @@ def iter_batches_mlx(
     source: _ChunkSource,
     columns: Iterable[str] | None = None,
 ) -> Iterator[dict[str, mx.array]]:
-    """Yield MLX arrays per chunk. ``DOUBLE`` columns become float32."""
+    """Yield MLX arrays per chunk.
+
+    ``DOUBLE`` columns become float32.
+    """
     names: list[str] | None = None
     for chunk in chunks(source):
         if names is None:
@@ -265,7 +266,10 @@ def to_mlx(
     source: _ChunkSource,
     columns: Iterable[str] | None = None,
 ) -> dict[str, mx.array]:
-    """Return selected columns as MLX arrays. ``DOUBLE`` becomes float32."""
+    """Return selected columns as MLX arrays.
+
+    ``DOUBLE`` becomes float32.
+    """
     import mlx.core as mx
 
     arrays = source.to_numpy(columns)

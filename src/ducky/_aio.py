@@ -13,11 +13,10 @@ if TYPE_CHECKING:
     from ._core import Connection, PendingResult, Result
 
 
-# One query runs on a connection at a time: DuckDB refuses a second one while
-# the first holds the connection. Coroutines on the same connection therefore
-# take turns.
-# Entries are keyed by id() and dropped once unused, so nothing outlives the
-# coroutines (a live coroutine keeps its connection, and so its id, alive).
+# DuckDB refuses a second query while the first holds the connection.
+# Coroutines on the same connection therefore take turns.
+# Entries are keyed by id() and dropped once unused, so nothing outlives the coroutines.
+# A live coroutine keeps its connection, and so its id, alive.
 _connection_locks: dict[int, tuple[asyncio.Lock, list[int]]] = {}
 
 
@@ -38,8 +37,8 @@ async def _connection_turn(con: Connection) -> AsyncGenerator[None]:
             del _connection_locks[key]
 
 
-# Seconds of executor work per thread hop: long enough that the hop's cost is
-# negligible, short enough to resurface promptly for cancellation.
+# Seconds of executor work per thread hop.
+# Long enough that the hop's cost is negligible, short enough to resurface for cancellation.
 _TICK_BUDGET = 0.005
 
 
@@ -53,8 +52,8 @@ async def _drive(pending: PendingResult) -> Result:
             if state == PendingState.ERROR:
                 raise Error(pending.error())
     except asyncio.CancelledError:
-        # Drain off the event loop: it waits for the workers to stop. Shielded,
-        # so a repeated cancellation can't abandon it half-way.
+        # Drain off the event loop: it waits for the workers to stop.
+        # Shielded, so a repeated cancellation can't abandon it half-way.
         await asyncio.shield(asyncio.to_thread(pending.drain))
         raise
     except KeyboardInterrupt:
