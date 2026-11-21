@@ -480,7 +480,7 @@ def _row_id_expr(key: str | None) -> str:
     return f"({key})" if key is not None else "row_number() OVER ()"
 
 
-def _bucket_expr(row_id: str, split_spec: Split, key: str | None) -> str:
+def _bucket_expr(row_id: str, split_spec: Split) -> str:
     """Hash a row's identity (from ``_row_id_expr``) into its fold bucket."""
     # Added to a row number, the seed would only shift the same split by `seed` rows.
     return f"(hash({row_id}, {split_spec.seed}) % {_N_BUCKETS})"
@@ -666,7 +666,7 @@ def _raw_sql(
     """SQL for the source's rows with their fold ``_bucket``, and the folds' ranges."""
     if split_spec is not None:
         ranges = _fold_ranges(split_spec.fractions)
-        bucket_expr = _bucket_expr(_row_id_expr(key), split_spec, key)
+        bucket_expr = _bucket_expr(_row_id_expr(key), split_spec)
     else:
         ranges = [("train", 0, _N_BUCKETS)]
         bucket_expr = "0::BIGINT"

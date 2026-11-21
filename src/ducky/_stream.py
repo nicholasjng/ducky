@@ -380,7 +380,7 @@ class Stream[ArrayT: AbstractArray]:
             f"SELECT *, {_row_id_expr(self.key)} AS _ducky_row "
             f"FROM {from_clause}{_null_filter(self.drop_nulls)}"
         )
-        bucket = _bucket_expr("_ducky_row", self.split, self.key) if self.split is not None else "0"
+        bucket = _bucket_expr("_ducky_row", self.split) if self.split is not None else "0"
         return (
             f"WITH numbered AS ({numbered}), "
             f"raw AS (SELECT *, {bucket} AS _ducky_bucket FROM numbered)"
