@@ -1593,6 +1593,9 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
 
     auto lock = lock_cursor();
     try {
+        // The copies touch no Python object, so other Python threads run meanwhile.
+        // The cursor lock keeps other consumers of this result out.
+        nb::gil_scoped_release release;
         // One pass: each row is copied once, straight into the array of its fold.
         while (true) {
             BorrowedChunk chunk = borrow_chunk_locked();
@@ -1743,6 +1746,9 @@ nb::object Result::to_numpy(nb::object columns) {
         }
 
         if (total > 0 && column_count_ > 0) {
+            // The copies touch no Python object, so other Python threads run meanwhile.
+            // The cursor lock keeps other consumers of this result out.
+            nb::gil_scoped_release release;
             idx_t offset = 0;
             while (true) {
                 BorrowedChunk scratch = borrow_chunk_locked();
@@ -1776,20 +1782,28 @@ nb::object Result::to_numpy(nb::object columns) {
     ChunkList pulled(*this);
     idx_t total = pulled.total;
 
+    std::vector<char*> bufs(column_count_, nullptr);
+    std::vector<nb::object> owners(column_count_);
+    for (idx_t c = 0; c < column_count_; ++c) {
+        if (selected[c]) owners[c] = numpy_buffer(total * plans[c].elem_size, bufs[c]);
+    }
+    {
+        nb::gil_scoped_release release;
+        for (idx_t c = 0; c < column_count_; ++c) {
+            if (!selected[c]) continue;
+            const NumpyColumnPlan& p = plans[c];
+            size_t offset = 0;
+            for (size_t i = 0; i < pulled.size(); ++i) {
+                copy_numpy_values(bufs[c] + offset, pulled.vector(i, c), pulled.sizes[i], p,
+                                  schema_->names[c]);
+                offset += pulled.sizes[i] * p.elem_size;
+            }
+        }
+    }
     nb::dict out;
     for (idx_t c = 0; c < column_count_; ++c) {
         if (!selected[c]) continue;
-        const NumpyColumnPlan& p = plans[c];
-        char* buf;
-        nb::capsule owner = numpy_buffer(total * p.elem_size, buf);
-
-        size_t offset = 0;
-        for (size_t i = 0; i < pulled.size(); ++i) {
-            copy_numpy_values(buf + offset, pulled.vector(i, c), pulled.sizes[i], p,
-                              schema_->names[c]);
-            offset += pulled.sizes[i] * p.elem_size;
-        }
-        out[schema_->names[c].c_str()] = wrap_numpy(p, buf, total, owner);
+        out[schema_->names[c].c_str()] = wrap_numpy(plans[c], bufs[c], total, owners[c]);
     }
     return out;
 }
