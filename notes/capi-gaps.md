@@ -22,9 +22,27 @@ connections of its database. v2 scopes a replacement scan to a connection, and
 registers one for a whole instance only before any query binds, so every
 connection registers its own.
 
-**Still open:** a bounded pool that hands cursors to loader workers and to
-concurrent `aexecute()` calls, which still take turns on one connection.
-`examples/grain_jax.py` opens a connection per reader thread by hand.
+The state owns each callable until DuckDB destroys the function that borrows
+it, so replacing a scalar function frees the old callable. DuckDB keeps a plan
+whose function was replaced, so every registration bumps a generation on the
+state, and each connection's statement cache and each `PreparedStatement`
+plans again when it changed. DuckDB refuses a second table function of a name,
+so those are not replaced at all.
+
+`Connection.pool(size)` returns a `Pool`: up to `size` cursors, opened when
+first needed and lent to one borrower at a time, in the order of arrival.
+Threads block for one, coroutines wait on a future of their own loop, so no
+executor thread is held by a waiter. `Pool.execute()` and `Pool.aexecute()` run
+one query on a borrowed connection, and `Pool.connection()` lends one for a
+`with` or `async with` block. Queries on one pool share the database's worker
+threads, so its size bounds admitted queries, not CPU threads.
+`examples/grain_jax.py` reads its shards through one.
+
+**Still open:** `stream()` on a given connection still uses that connection, so
+another statement on it closes the stream. Reading through a cursor would lift
+that, but a cursor does not see the connection's temporary tables or its open
+transaction. `aexecute()` on one connection still takes turns; concurrency
+comes from the pool.
 
 ## Batch-producing table functions
 
@@ -126,7 +144,8 @@ not support.
 
 ## Suggested order
 
-1. Add `Database`, multiple connections, and a bounded pool.
+1. ~~Add `Database`, multiple connections, and a bounded pool.~~ Done, as shared
+   databases, `cursor()` and `Pool`.
 2. Add batch-producing table functions and parallel Arrow conversion.
 3. Expose structured logical types and nested parameter binding.
 4. Revisit filesystem registration after native extensions prove insufficient.
