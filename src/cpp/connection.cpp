@@ -687,7 +687,70 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
     }
 }
 
+// The object cache's reference to a database's state.
+// The cache drops it when the instance goes, on whichever thread that happens.
+void state_ref_destroy(void* ptr) {
+    auto* ref = (std::shared_ptr<DatabaseState>*)ptr;
+    if (!ref || !Py_IsInitialized()) return;  // the state's Python references leak with it
+    nb::gil_scoped_acquire gil;
+    delete ref;
+}
+
+void state_ref_create(void*, duckdb_v2_opaque* data, idx_t* size_bytes,
+                      duckdb_v2_error_info_handle*) {
+    auto state = std::make_shared<DatabaseState>();
+    state->arrow_registry = std::make_shared<ArrowRegistry>();
+    *data = duckdb_v2_opaque{new std::shared_ptr<DatabaseState>(std::move(state)),
+                             &state_ref_destroy, nullptr};
+    *size_bytes = 0;  // pinned: the functions on the instance borrow from it
+}
+
+// The state of the instance's database, made by the first connection to it.
+std::shared_ptr<DatabaseState> database_state(duckdb_v2_instance_handle instance) {
+    static constexpr std::string_view TYPE = "ducky.database", KEY = "state";
+    V2Error err;
+    duckdb_v2_object_cache_handle cache = nullptr;
+    err.check(duckdb_v2_instance_get_object_cache(instance, &cache, err.out()));
+    duckdb_v2_object_cache_entry_handle entry = nullptr;
+    err.check(duckdb_v2_object_cache_get_or_create(cache, TYPE.data(), TYPE.size(), KEY.data(),
+                                                   KEY.size(), &state_ref_create, nullptr, &entry,
+                                                   err.out()));
+    void* data = nullptr;
+    DUCKDB_V2_ERROR code = duckdb_v2_object_cache_entry_get_data(entry, &data, err.out());
+    std::shared_ptr<DatabaseState> state;
+    if (code == DUCKDB_V2_ERROR_NONE) state = *(std::shared_ptr<DatabaseState>*)data;
+    duckdb_v2_object_cache_entry_destroy(&entry);
+    err.check(code);
+    return state;
+}
+
 }  // namespace
+
+Connection::Connection(std::shared_ptr<DuckDBHandle> handle) : handle_(std::move(handle)) {
+    handle_->state->open_connections++;
+    profile_sink_ = nb::none();
+}
+
+Connection* Connection::cursor() {
+    std::shared_ptr<DuckDBHandle> parent = open_handle();
+    auto handle = std::make_shared<DuckDBHandle>();
+    handle->state = parent->state;
+    handle->instance = parent->instance;
+    V2Error err;
+    DUCKDB_V2_ERROR code;
+    {
+        // ~DuckDBHandle releases the GIL too, should this fail.
+        release_gil_if_held release;
+        code = duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2, err.out());
+    }
+    err.check(code, "ducky: failed to open a cursor: ");
+    handle->connection = duckdb_v2_connection_get_v1(handle->connection_v2);
+    install_arrow_replacement_scan(handle->connection_v2, handle->state->arrow_registry);
+    auto con = std::make_unique<Connection>(std::move(handle));
+    // Profiling is a setting of each connection, so the cursor turns it on for itself.
+    con->set_profile_sink(profile_sink_, profile_sample_, profile_mode_);
+    return con.release();
+}
 
 Connection::Connection(const std::string& database, nb::object config) {
     auto handle = std::make_shared<DuckDBHandle>();
@@ -717,21 +780,41 @@ Connection::Connection(const std::string& database, nb::object config) {
         value_lengths.push_back(values[i].size());
     }
 
-    // An instance starts with no database, so attach the path as its default, as opening it would.
+    // A file the process already has open is shared: this is another handle to its instance.
+    // DuckDB compares the options, and refuses to share an instance opened with others.
+    // ":memory:" is a new database every time.
     // ~DuckDBHandle tears down what exists as `handle` unwinds.
     std::string failed = "ducky: failed to open '" + database + "': ";
     V2Error err;
-    err.check(duckdb_v2_instance_create_with_options(
-                  v2_environment(), name_ptrs.data(), name_lengths.data(), value_ptrs.data(),
-                  value_lengths.data(), names.size(), &handle->instance, err.out()),
-              failed);
-    err.check(duckdb_v2_instance_attach(handle->instance, "", 0, path.data(), path.size(), nullptr,
-                                        /*make_default=*/true, err.out()),
-              failed);
-    err.check(duckdb_v2_connection_create(handle->instance, &handle->connection_v2, err.out()),
+    DUCKDB_V2_ERROR code;
+    handle->instance = std::make_shared<InstanceHandle>();
+    {
+        // Opening reads the file and replays its WAL, and waits for an instance being closed.
+        release_gil_if_held release;
+        code = duckdb_v2_instance_open_shared(
+            v2_environment(), path.data(), path.size(), name_ptrs.data(), name_lengths.data(),
+            value_ptrs.data(), value_lengths.data(), names.size(), nullptr, nullptr,
+            &handle->instance->handle, err.out());
+    }
+    err.check(code, failed);
+    handle->state = database_state(handle->instance->handle);
+    err.check(duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2, err.out()),
               "ducky: failed to connect to '" + database + "': ");
     handle->connection = duckdb_v2_connection_get_v1(handle->connection_v2);
+    install_arrow_replacement_scan(handle->connection_v2, handle->state->arrow_registry);
+    {
+        // The scan function is catalogued in the transaction of the connection that installs it.
+        // A new connection has none open, so no rollback can take the function away again, and
+        // every later transaction sees it.
+        std::shared_ptr<DatabaseState> state = handle->state;
+        auto lock = lock_releasing_gil(state->arrow_install_mu);
+        if (!state->arrow_function_installed) {
+            install_arrow_scan_function(handle->connection_v2, state->arrow_registry);
+            state->arrow_function_installed = true;
+        }
+    }
     handle_ = std::move(handle);
+    handle_->state->open_connections++;
     profile_sink_ = nb::none();
 }
 
@@ -937,6 +1020,7 @@ void Connection::set_profile_sink(nb::object sink, int64_t sample, const std::st
     exec_no_result(con, "SET profiling_mode='" + mode + "'");
     profile_sink_ = sink;
     profile_sample_ = sample;
+    profile_mode_ = mode;
     profile_counter_ = 0;
 }
 
@@ -980,11 +1064,23 @@ void Connection::register_arrow(const std::string& name, nb::object obj) {
             "(__arrow_c_stream__)");
     }
 
-    if (!arrow_registry_) arrow_registry_ = install_arrow_scan(*this);
-    // Re-registering may change the schema.
-    statement_cache_clear();
-    register_arrow_source(*arrow_registry_, name, std::move(obj));
-    open_handle()->arrow_generation++;
+    // The scan is catalogued on the database, so its sources are the database's:
+    // every connection to it sees a registration.
+    std::shared_ptr<DatabaseState> state = open_handle()->state;
+    register_arrow_source(*state->arrow_registry, name, std::move(obj));
+    // Re-registering may change the schema, so this and the other connections plan again.
+    state->arrow_generation++;
+}
+
+void Connection::unregister_arrow(const std::string& name) {
+    std::shared_ptr<DatabaseState> state = open_handle()->state;
+    // A cached plan would scan the name again, so this and the other connections plan again.
+    if (unregister_arrow_source(*state->arrow_registry, name)) state->plan_generation++;
+}
+
+bool Connection::closed() const {
+    std::shared_ptr<DuckDBHandle> handle = this->handle();
+    return !handle || !handle->connection;
 }
 
 Connection::~Connection() { close(); }
@@ -1002,24 +1098,32 @@ void Connection::close() {
     }
     statement_cache_clear();
     last_result_.reset();
-    if (arrow_registry_) {
-        std::lock_guard<std::mutex> lock(arrow_registry_->mu);
-        arrow_registry_->sources.clear();
-    }
+    // The database's last connection takes the Arrow sources with it.
+    // The scan outlives it while results co-own the database, and would keep them alive.
+    if (handle && --handle->state->open_connections == 0) clear_arrow_sources(*handle->state);
     profile_sink_ = nb::none();
     // Results, prepared statements and appenders co-own the database, so the last owner closes it.
+}
+
+void Connection::clear_arrow_sources(DatabaseState& state) {
+    // Destroyed after unlocking: a source's destructor may run Python code that drops the GIL,
+    // and a scan on another thread takes the lock while it holds the GIL.
+    decltype(state.arrow_registry->sources) dropped;
+    {
+        std::lock_guard<std::mutex> lock(state.arrow_registry->mu);
+        dropped.swap(state.arrow_registry->sources);
+    }
 }
 
 int Connection::gc_traverse(visitproc visit, void* arg) const {
     Py_VISIT(profile_sink_.ptr());
     // The database owns its functions' callables.
     // Only a sole owner of the database owns them, and only then can gc_clear free them by closing.
+    // The same goes for its Arrow sources, which other connections to it would report as well.
     if (owns_database_alone()) {
-        for (const nb::object& obj : handle_->py_refs()) Py_VISIT(obj.ptr());
-    }
-    // GC holds the GIL or stops all threads, so taking mu could deadlock.
-    if (arrow_registry_) {
-        for (const auto& [name, source] : arrow_registry_->sources) {
+        for (const nb::object& obj : handle_->state->py_refs()) Py_VISIT(obj.ptr());
+        // GC holds the GIL or stops all threads, so taking mu could deadlock.
+        for (const auto& [name, source] : handle_->state->arrow_registry->sources) {
             Py_VISIT(source.object.ptr());
             Py_VISIT(source.stream.ptr());
         }
@@ -1032,7 +1136,9 @@ int Connection::gc_traverse(visitproc visit, void* arg) const {
 bool Connection::owns_database_alone() const {
     if (!handle_) return false;
     long owned = 1 + (last_result_ && last_result_.use_count() == 1 ? 1 : 0);
-    return handle_.use_count() == owned;
+    // The object cache holds the state's other reference.
+    // A third is another connection to the database, or one of its results.
+    return handle_.use_count() == owned && handle_->state.use_count() == 2;
 }
 
 void Connection::gc_clear() {
@@ -1040,10 +1146,6 @@ void Connection::gc_clear() {
         // Closing drops the database, and with it the callables it owns.
         close();
         return;
-    }
-    if (arrow_registry_) {
-        std::lock_guard<std::mutex> lock(arrow_registry_->mu);
-        arrow_registry_->sources.clear();
     }
     profile_sink_ = nb::none();
 }
@@ -1174,6 +1276,14 @@ void Connection::statement_cache_retire(const std::string& query,
 }
 
 std::unique_ptr<V2Prepared> Connection::statement_cache_checkout(const std::string& query) {
+    // An Arrow registration on any connection to the database may change a schema plans bound.
+    if (std::shared_ptr<DuckDBHandle> handle = this->handle()) {
+        uint64_t generation = handle->state->arrow_generation.load();
+        if (generation != statement_cache_generation_) {
+            statement_cache_generation_ = generation;
+            statement_cache_clear();
+        }
+    }
     auto it = statement_cache_.find(query);
     if (it == statement_cache_.end()) return nullptr;
     std::unique_ptr<V2Prepared> stmt = std::move(it->second->stmt);
@@ -1392,7 +1502,7 @@ PendingResult* Connection::make_pending(const std::string& query, nb::object par
 PreparedStatement* Connection::prepare(const std::string& query) {
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     // Read first: a registration racing the prepare makes it prepare again.
-    uint64_t generation = handle->arrow_generation.load();
+    uint64_t generation = handle->state->arrow_generation.load();
     auto stmt = std::make_unique<V2Prepared>(handle->connection_v2, query);
     return new PreparedStatement(std::move(stmt), std::move(handle), query, generation);
 }
@@ -1430,7 +1540,7 @@ PreparedStatement::~PreparedStatement() = default;
 std::unique_lock<std::mutex> PreparedStatement::lock_valid() const {
     std::unique_lock<std::mutex> lock = lock_releasing_gil(mu_);
     if (!stmt_) throw DuckyError("ducky: prepared statement is closed");
-    uint64_t generation = handle_->arrow_generation.load();
+    uint64_t generation = handle_->state->arrow_generation.load();
     if (generation != arrow_generation_) {
         stmt_ = std::make_unique<V2Prepared>(handle_->connection_v2, query_);
         arrow_generation_ = generation;

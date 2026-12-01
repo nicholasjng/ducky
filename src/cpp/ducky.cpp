@@ -599,18 +599,30 @@ NB_MODULE(_core, m) {
              nb::lock_self())
         .def("register_arrow", &Connection::register_arrow, "name"_a, "obj"_a,
              nb::sig("def register_arrow(self, name: str, obj: typing.Any) -> None"),
-             "Register an Arrow C stream source as table ``name`` (matched case-insensitively). "
-             "Tables and\n"
-             "data frames are re-read by every query, while readers and query results are one-shot "
-             "and can\n"
-             "be scanned once.",
+             "Register an Arrow C stream source as table ``name`` (matched case-insensitively).\n"
+             "Tables and data frames are re-read by every query, while readers and query results\n"
+             "are one-shot and can be scanned once. The source is the database's: every\n"
+             "connection to it sees the table, until :meth:`unregister_arrow` or until the\n"
+             "database's last connection closes.",
+             nb::lock_self())
+        .def("unregister_arrow", &Connection::unregister_arrow, "name"_a,
+             nb::sig("def unregister_arrow(self, name: str) -> None"),
+             "Drop the Arrow source registered as ``name``, on whichever connection, and release\n"
+             "its object. Does nothing when no source has the name.",
              nb::lock_self())
         .def("load_extension", &Connection::load_extension, "name"_a,
              nb::sig("def load_extension(self, name: str) -> None"),
              "Load an extension by name or path. Unsigned extensions require\n"
              "allow_unsigned_extensions=True when connecting.",
              nb::lock_self())
+        .def("cursor", &Connection::cursor, nb::rv_policy::take_ownership,
+             nb::sig("def cursor(self) -> Connection"),
+             "Open another connection to this connection's database. It has its own transaction\n"
+             "and runs queries while this one does, and sees the same tables, functions and\n"
+             "registered Arrow objects.",
+             nb::lock_self())
         .def("close", &Connection::close, "Close the connection.", nb::lock_self())
+        .def_prop_ro("closed", &Connection::closed, "Whether the connection was closed.")
         .def(
             "__enter__", [](Connection& self) -> Connection& { return self; },
             nb::rv_policy::reference, nb::sig("def __enter__(self) -> typing.Self"))

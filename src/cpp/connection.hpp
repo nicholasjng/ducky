@@ -57,7 +57,13 @@ class Connection {
    public:
     // `config` is an optional Mapping[str, str].
     Connection(const std::string& database, nb::object config);
+    // On a database another connection opened.
+    explicit Connection(std::shared_ptr<DuckDBHandle> handle);
     ~Connection();
+
+    // A new connection to this one's database, with its own transaction and statement cache.
+    // The caller owns it.
+    Connection* cursor();
 
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
@@ -104,10 +110,14 @@ class Connection {
     void set_profile_sink(nb::object sink, int64_t sample, const std::string& mode);
 
     void register_arrow(const std::string& name, nb::object obj);
+    // Nothing to do for a name that is not registered.
+    void unregister_arrow(const std::string& name);
 
     void load_extension(const std::string& name);
 
     void close();
+    // Thread-safe.
+    bool closed() const;
 
     int gc_traverse(visitproc visit, void* arg) const;
     void gc_clear();
@@ -142,6 +152,8 @@ class Connection {
         const std::string& query_;
         std::unique_ptr<V2Prepared> stmt_;
     };
+    // Requires the GIL.
+    static void clear_arrow_sources(DatabaseState& state);
     void maybe_emit_profile(duckdb_v2_connection_handle connection, const std::string& query);
 
     // Front is most recently used.
@@ -153,10 +165,12 @@ class Connection {
     mutable nb::ft_mutex handle_mu_;
     std::shared_ptr<DuckDBHandle> handle_;
     std::shared_ptr<Result> last_result_;
-    // Declared last so its Python references are released first.
-    std::shared_ptr<ArrowRegistry> arrow_registry_;
+    // The database's Arrow registrations the cached statements were planned at.
+    uint64_t statement_cache_generation_ = 0;
     // nb::none() when no sink is installed.
     nb::object profile_sink_;
     int64_t profile_sample_ = 1;
+    // Kept for cursor(), which sets it on the connection it opens.
+    std::string profile_mode_ = "standard";
     int64_t profile_counter_ = 0;
 };
