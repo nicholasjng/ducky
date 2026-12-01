@@ -121,6 +121,19 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     return duckdb_decimal{(uint8_t)width, (uint8_t)scale, duckdb_hugeint{lo, (int64_t)hi}};
 }
 
+// The untyped NULL's type, which only parsing "NULL" creates.
+// Parsing takes the client context lock and runs a transaction, too much for every None bound.
+// A logical type handle belongs to no database, so the first one made serves the process.
+duckdb_v2_logical_type_handle sqlnull_type(duckdb_v2_factory_handle factory) {
+    static std::atomic<duckdb_v2_logical_type_handle> cached{nullptr};
+    if (duckdb_v2_logical_type_handle type = cached.load()) return type;
+    duckdb_v2_logical_type_handle built = v2_parse_type(factory, "NULL");
+    duckdb_v2_logical_type_handle expected = nullptr;
+    if (cached.compare_exchange_strong(expected, built)) return built;
+    duckdb_v2_logical_type_destroy(&built);  // another thread's won
+    return expected;
+}
+
 // v2 binds values at execution, so each execution converts its own and none carry over.
 class V2Parameters {
    public:
@@ -248,12 +261,20 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
     };
 
     if (value.is_none()) {
+        // A NULL of the type the plan assumed lets the plan be reused, as for ints and floats.
+        // An untyped NULL makes DuckDB bind the statement again, which doubles a small INSERT.
+        // Types that need parameters (DECIMAL, LIST) have no type by id, so they stay untyped.
+        duckdb_v2_logical_type_handle typed = nullptr;
+        if (planned != DUCKDB_V2_LOGICAL_TYPE_ID_INVALID &&
+            duckdb_v2_factory_create_type_from_id(factory_, planned, nullptr, nullptr, nullptr, 0,
+                                                  &typed, nullptr) == DUCKDB_V2_ERROR_NONE &&
+            typed) {
+            DUCKDB_V2_ERROR code = duckdb_v2_value_create_null(factory_, typed, &out, err.out());
+            duckdb_v2_logical_type_destroy(&typed);
+            return made(code);
+        }
         // Untyped, as duckdb_bind_null binds it, since no type id creates SQLNULL.
-        duckdb_v2_logical_type_handle null_type = nullptr;
-        made(duckdb_v2_factory_create_type_from_text(factory_, "NULL", 4, &null_type, err.out()));
-        DUCKDB_V2_ERROR code = duckdb_v2_value_create_null(factory_, null_type, &out, err.out());
-        duckdb_v2_logical_type_destroy(&null_type);
-        return made(code);
+        return made(duckdb_v2_value_create_null(factory_, sqlnull_type(factory_), &out, err.out()));
     }
     if (nb::isinstance<nb::bool_>(value)) {
         return made(duckdb_v2_value_create_bool(factory_, nb::cast<bool>(value), &out, err.out()));
@@ -373,15 +394,10 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
         }
         // An empty list has no element to take its type from.
         duckdb_v2_logical_type_handle child_type = nullptr;
-        if (children.empty()) {
-            made(duckdb_v2_factory_create_type_from_text(factory_, "NULL", 4, &child_type,
-                                                         err.out()));
-        }
-        DUCKDB_V2_ERROR code = duckdb_v2_value_create_list(
+        if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
+        return made(duckdb_v2_value_create_list(
             factory_, child_type, children.empty() ? nullptr : children.data(),
-            (idx_t)children.size(), &out, err.out());
-        duckdb_v2_logical_type_destroy(&child_type);
-        return made(code);
+            (idx_t)children.size(), &out, err.out()));
     }
     if (nb::isinstance<nb::dict>(value)) {
         std::vector<std::string> names;
