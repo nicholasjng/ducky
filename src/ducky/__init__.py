@@ -34,6 +34,7 @@ from ._dataset import (
     tensor,
     vector,
 )
+from ._pool import Pool
 from ._profile import (
     ProfileConfig,
     format_profiling_info,
@@ -81,6 +82,7 @@ __all__ = [
     "Feature",
     "Fold",
     "Matrix",
+    "Pool",
     "PreparedStatement",
     "ProfileConfig",
     "Result",

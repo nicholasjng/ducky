@@ -56,3 +56,17 @@ pl:
     \import mlx.core as mx
     def to_mlx(self, columns: Iterable[str] | None = None) -> dict[str, mx.array]:
         \doc
+
+# Connection._query: stubgen skips private members, but ducky's own Python
+# modules call this one, so the type checker needs its signature.
+\.Connection\._query$:
+    def _query(self, query: str, parameters: list | tuple | dict[str, Any] | None = None, streaming: bool = False) -> Result:
+        \doc
+
+# Connection.pool: Pool lives in a sibling module of the package. The stub is
+# generated from a top-level ``_core``, so name the module relative to the
+# stub's final location.
+\.Connection\.pool$:
+    \from ._pool import Pool
+    def pool(self, size: int = 4, *, init: Callable[[Connection], None] | None = None) -> Pool:
+        \doc

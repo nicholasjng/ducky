@@ -13,6 +13,8 @@ import pyarrow
 import torch
 from mlx import core as mx
 
+from ._pool import Pool
+
 __duckdb_version__: str = "v2.1.0-dev0"
 
 class Error(Exception): ...
@@ -352,6 +354,14 @@ class Connection:
     def query(self, query: str, streaming: bool = False) -> Result:
         """Alias for :meth:`sql`."""
 
+    def _query(
+        self,
+        query: str,
+        parameters: list | tuple | dict[str, Any] | None = None,
+        streaming: bool = False,
+    ) -> Result:
+        """Like :meth:`sql`, with parameters."""
+
     def aexecute(
         self,
         query: str,
@@ -577,9 +587,17 @@ class Connection:
 
     def register_arrow(self, name: str, obj: Any) -> None:
         """
-        Register an Arrow C stream source as table ``name`` (matched case-insensitively). Tables and
-        data frames are re-read by every query, while readers and query results are one-shot and can
-        be scanned once.
+        Register an Arrow C stream source as table ``name`` (matched case-insensitively).
+        Tables and data frames are re-read by every query, while readers and query results
+        are one-shot and can be scanned once. The source is the database's: every
+        connection to it sees the table, until :meth:`unregister_arrow` or until the
+        database's last connection closes.
+        """
+
+    def unregister_arrow(self, name: str) -> None:
+        """
+        Drop the Arrow source registered as ``name``, on whichever connection, and release
+        its object. Does nothing when no source has the name.
         """
 
     def load_extension(self, name: str) -> None:
@@ -595,8 +613,19 @@ class Connection:
         registered Arrow objects.
         """
 
+    def pool(self, size: int = 4, *, init: Callable[[Connection], None] | None = None) -> Pool:
+        """
+        A pool of up to ``size`` connections to this connection's database, for queries
+        from several threads or coroutines at once. ``init`` runs on each new connection.
+        See :class:`ducky.Pool`.
+        """
+
     def close(self) -> None:
         """Close the connection."""
+
+    @property
+    def closed(self) -> bool:
+        """Whether the connection was closed."""
 
     def __enter__(self) -> Self: ...
     def __exit__(

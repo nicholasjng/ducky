@@ -635,6 +635,18 @@ NB_MODULE(_core, m) {
              "and runs queries while this one does, and sees the same tables, functions and\n"
              "registered Arrow objects.",
              nb::lock_self())
+        .def(
+            "pool",
+            [](nb::object self, int64_t size, nb::object init) {
+                return nb::module_::import_("ducky._pool")
+                    .attr("pool")(self, size, "init"_a = init);
+            },
+            "size"_a = 4, nb::kw_only(), "init"_a = nb::none(),
+            nb::sig("def pool(self, size: int = 4, *, init: collections.abc.Callable[[Connection], "
+                    "None] | None = None) -> ducky._pool.Pool"),
+            "A pool of up to ``size`` connections to this connection's database, for queries\n"
+            "from several threads or coroutines at once. ``init`` runs on each new connection.\n"
+            "See :class:`ducky.Pool`.")
         .def("close", &Connection::close, "Close the connection.", nb::lock_self())
         .def_prop_ro("closed", &Connection::closed, "Whether the connection was closed.")
         .def(

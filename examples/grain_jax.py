@@ -47,6 +47,7 @@ HIDDEN = (256, 128, 64)
 BATCH_SIZE = 4096
 LEARNING_RATE = 2e-3
 N_READINGS = 16
+READERS = 4  # shards read at once
 
 # The same synthetic events as tabular_mlp.py: a label that depends on the readings non-linearly.
 EVENTS_SQL = """
@@ -129,35 +130,44 @@ class ShardSource:
     """A Grain random-access source whose record ``i`` is all of shard ``i``'s rows.
 
     It holds only strings, so it pickles, as ``mp_prefetch`` needs.
-    Each reader thread opens its own connection on first use: a ducky connection runs one
-    query at a time, and separate in-memory databases cost nothing when the data is in files.
+    Reader threads borrow connections from one pool, opened on first use in each process.
+    A ducky connection runs one query at a time, so each reader needs its own, and on one
+    database they all share DuckDB's worker threads instead of each bringing more.
     """
 
-    def __init__(self, files: list[str], query: str, threads_per_query: int = 2) -> None:
+    def __init__(self, files: list[str], query: str, readers: int = READERS) -> None:
         self.files = files
         self.query = query
-        self.threads_per_query = threads_per_query
-        self._local = threading.local()
+        self.readers = readers
+        self._pool: ducky.Pool | None = None
+        self._lock = threading.Lock()
 
     def __len__(self) -> int:
         return len(self.files)
 
     def __getitem__(self, index: int) -> dict[str, np.ndarray]:
-        con = getattr(self._local, "con", None)
-        if con is None:
-            # Grain already reads several shards at once, so each query stays narrow.
-            con = self._local.con = ducky.connect(threads=self.threads_per_query)
-        return con.execute(self.query, [self.files[int(index)]]).to_numpy()
+        with self._lock:
+            if self._pool is None:
+                self._pool = ducky.connect().pool(self.readers)
+        # The query and the copy to NumPy both run with the GIL released.
+        return self._pool.execute(self.query, [self.files[int(index)]]).to_numpy()
+
+    def close(self) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close()
 
     def __repr__(self) -> str:  # Grain's checkpoints identify the source by its repr
         return f"ShardSource(files={len(self.files)}, query={hash(self.query)})"
 
     def __getstate__(self) -> dict[str, Any]:
-        return {k: v for k, v in self.__dict__.items() if k != "_local"}
+        return {k: v for k, v in self.__dict__.items() if k not in ("_pool", "_lock")}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
-        self._local = threading.local()
+        self._pool = None
+        self._lock = threading.Lock()
 
 
 def shuffle_rows(block: dict[str, np.ndarray], rng: np.random.Generator) -> dict[str, np.ndarray]:
@@ -175,7 +185,9 @@ def pipeline(
         ds = ds.seed(seed).shuffle().random_map(shuffle_rows)
     ds = ds.repeat(epochs)
     # Shards are read ahead on threads, in order. DuckDB releases the GIL while it reads.
-    blocks = ds.to_iter_dataset(grain.ReadOptions(num_threads=4, prefetch_buffer_size=4))
+    blocks = ds.to_iter_dataset(
+        grain.ReadOptions(num_threads=READERS, prefetch_buffer_size=READERS)
+    )
     # Blocks have whatever rows their shard had in the fold. Re-cut them into fixed batches,
     # so the jitted step compiles once.
     batches = grain.experimental.RebatchIterDataset(blocks, BATCH_SIZE, drop_remainder=train)
@@ -267,6 +279,10 @@ def main() -> None:
                 f"epoch {e + 1:>2} | train loss {train_loss:.4f} | val acc {hits / rows:.3f} | "
                 f"{steps_per_epoch * BATCH_SIZE / elapsed / 1e6:.2f} M rows/s"
             )
+        # The endless iterator's readers stop with it, then the pools close their connections.
+        del batches
+        train_source.close()
+        val_source.close()
 
 
 if __name__ == "__main__":

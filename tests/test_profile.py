@@ -375,3 +375,15 @@ def test_profile_refuses_while_result_streams(con):
         con.get_profiling_info()
     result.fetchall()
     assert con.get_profiling_info() is not None
+
+
+def test_set_profile_sink_reaches_cursors_and_pools(con):
+    # Profiling is a setting of each connection, so a cursor turns it on for itself.
+    captured: list[tuple[str, dict]] = []
+    con.set_profile_sink(lambda sql, info: captured.append((sql, info)), mode="detailed")
+    cur = con.cursor()
+    cur.execute("SELECT 1").fetchall()
+    with con.pool(1) as pool:
+        pool.execute("SELECT 2")
+    assert [sql for sql, _ in captured] == ["SELECT 1", "SELECT 2"]
+    assert all("metrics" in info for _, info in captured)
