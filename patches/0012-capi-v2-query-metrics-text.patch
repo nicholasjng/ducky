@@ -15,10 +15,10 @@ it.
 Note for upstreaming: duckdb_v2.h is generated; an upstream PR would change its
 generator's definitions.
 diff --git a/src/include/duckdb_v2.h b/src/include/duckdb_v2.h
-index 853ec5d3..9701d392 100644
+index d5d9fc8301d..96371a93089 100644
 --- a/src/include/duckdb_v2.h
 +++ b/src/include/duckdb_v2.h
-@@ -4677,8 +4677,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_metric_name(duckdb
+@@ -6726,8 +6726,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_metric_name(duckdb
  
  #if DUCKDB_V2_API_ALLOW_UNSTABLE
  /*!
@@ -31,7 +31,7 @@ index 853ec5d3..9701d392 100644
   * history:
   * - unstable: v2.0.0
 diff --git a/src/main/capi/v2/capi_v2_query_metrics.cpp b/src/main/capi/v2/capi_v2_query_metrics.cpp
-index d8a529a2..1c4b526b 100644
+index 3e63e9d5b59..84c59e5e861 100644
 --- a/src/main/capi/v2/capi_v2_query_metrics.cpp
 +++ b/src/main/capi/v2/capi_v2_query_metrics.cpp
 @@ -33,10 +33,11 @@ static auto Convert(CV2QueryMetricsNode *node) -> duckdb_v2_query_metrics_node_h

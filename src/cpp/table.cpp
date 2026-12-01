@@ -322,16 +322,16 @@ void table_bind(duckdb_v2_function_bind_info_handle info,
     });
 }
 
-void table_init(duckdb_v2_table_function_init_global_info_handle info,
+void table_init(duckdb_v2_data_source_init_global_info_handle info,
                 duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
     report(err, [&] {
         V2Error e;
         void* bind_data = nullptr;
-        e.check(duckdb_v2_table_function_init_global_get_bind_data(info, &bind_data, e.out()));
+        e.check(duckdb_v2_data_source_init_global_get_bind_data(info, &bind_data, e.out()));
         auto* bd = (TableUDFBindData*)bind_data;
         // Single-threaded: Python generators are not thread-safe.
-        e.check(duckdb_v2_table_function_init_global_set_max_threads(info, 1, e.out()));
+        e.check(duckdb_v2_data_source_init_global_set_max_threads(info, 1, e.out()));
         // PyIter_Next needs an iterator, and a factory may return any iterable, such as a list.
         nb::object produced = bd->factory(*nb::tuple(bd->python_args));
         PyObject* iterator = PyObject_GetIter(produced.ptr());
@@ -339,27 +339,27 @@ void table_init(duckdb_v2_table_function_init_global_info_handle info,
         nb::object gen = nb::steal(iterator);
         auto id = std::make_unique<TableUDFInitData>(TableUDFInitData{std::move(gen)});
         duckdb_v2_opaque data{id.get(), &gil_delete<TableUDFInitData>, nullptr};
-        e.check(duckdb_v2_table_function_init_global_set_global_state(info, &data, e.out()));
+        e.check(duckdb_v2_data_source_init_global_set_global_state(info, &data, e.out()));
         // NOLINTNEXTLINE(bugprone-unused-return-value)
         (void)id.release();
     });
 }
 
-void table_main(duckdb_v2_table_function_exec_info_handle info, duckdb_v2_context_handle context,
+void table_main(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle context,
                 duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
     report(err, [&] {
         V2Error e;
         void* user_data = nullptr;
         void* global_state = nullptr;
-        e.check(duckdb_v2_table_function_exec_get_user_data(info, &user_data, e.out()));
-        e.check(duckdb_v2_table_function_exec_get_global_state(info, &global_state, e.out()));
+        e.check(duckdb_v2_data_source_exec_get_user_data(info, &user_data, e.out()));
+        e.check(duckdb_v2_data_source_exec_get_global_state(info, &global_state, e.out()));
         auto* ctx = (TableUDFContext*)user_data;
         auto* id = (TableUDFInitData*)global_state;
         if (id->exhausted) return;  // an empty output ends the scan
 
         duckdb_v2_data_chunk_handle output = nullptr;
-        e.check(duckdb_v2_table_function_exec_get_output_chunk(info, &output, e.out()));
+        e.check(duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out()));
         size_t n_cols = ctx->col_type_ids.size();
         std::vector<OutColumn> cols(n_cols);
         for (size_t c = 0; c < n_cols; ++c) {
@@ -484,8 +484,16 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     // NOLINTNEXTLINE(bugprone-unused-return-value)
     (void)ctx.release();
     check(duckdb_v2_table_function_set_bind_callback(f, &table_bind, err.out()));
-    check(duckdb_v2_table_function_set_init_global_callback(f, &table_init, err.out()));
-    check(duckdb_v2_table_function_set_exec_callback(f, &table_main, err.out()));
+    // The function binds the call, and a data source holds the callbacks that scan.
+    // It has no user data of its own, so its callbacks read the function's.
+    duckdb_v2_data_source_handle source = nullptr;
+    check(duckdb_v2_data_source_create(types, &source, err.out()));
+    std::unique_ptr<duckdb_v2_data_source_handle, void (*)(duckdb_v2_data_source_handle*)>
+        source_guard(&source,
+                     [](duckdb_v2_data_source_handle* p) { duckdb_v2_data_source_destroy(p); });
+    check(duckdb_v2_data_source_set_init_global_callback(source, &table_init, err.out()));
+    check(duckdb_v2_data_source_set_exec_callback(source, &table_main, err.out()));
+    check(duckdb_v2_table_function_set_data_source(f, source, err.out()));
     check(duckdb_v2_table_function_set_projection_pushdown(f, false, err.out()));
 
     DUCKDB_V2_ERROR code;

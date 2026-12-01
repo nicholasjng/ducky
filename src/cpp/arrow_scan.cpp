@@ -242,13 +242,13 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
     });
 }
 
-void arrow_scan_init(duckdb_v2_table_function_init_global_info_handle info,
+void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
                      duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
     report(err, [&] {
         V2Error e;
         void* bind_data = nullptr;
-        e.check(duckdb_v2_table_function_init_global_get_bind_data(info, &bind_data, e.out()));
+        e.check(duckdb_v2_data_source_init_global_get_bind_data(info, &bind_data, e.out()));
         auto* b = (ArrowScanBind*)bind_data;
         auto state = std::make_unique<ArrowScanState>();
         ArrowScanState* s = state.get();
@@ -273,10 +273,10 @@ void arrow_scan_init(duckdb_v2_table_function_init_global_info_handle info,
 
         // Projection pushdown: convert only the columns the query reads.
         idx_t n_out = 0;
-        e.check(duckdb_v2_table_function_init_global_get_column_count(info, &n_out, e.out()));
+        e.check(duckdb_v2_data_source_init_global_get_column_count(info, &n_out, e.out()));
         for (idx_t i = 0; i < n_out; ++i) {
             idx_t col = 0;
-            e.check(duckdb_v2_table_function_init_global_get_column_index(info, i, &col, e.out()));
+            e.check(duckdb_v2_data_source_init_global_get_column_index(info, i, &col, e.out()));
             s->projection.push_back(col);
             s->projected_children.push_back(schema.children[col]);
         }
@@ -286,23 +286,23 @@ void arrow_scan_init(duckdb_v2_table_function_init_global_info_handle info,
         s->projected.release = nullptr;
 
         // Workers share the stream, and DuckDB caps this at its thread count.
-        e.check(duckdb_v2_table_function_init_global_set_max_threads(info, 1024, e.out()));
+        e.check(duckdb_v2_data_source_init_global_set_max_threads(info, 1024, e.out()));
         duckdb_v2_opaque data{state.release(), &gil_delete<ArrowScanState>, nullptr};
         DUCKDB_V2_ERROR set =
-            duckdb_v2_table_function_init_global_set_global_state(info, &data, e.out());
+            duckdb_v2_data_source_init_global_set_global_state(info, &data, e.out());
         if (set != DUCKDB_V2_ERROR_NONE) delete s;
         e.check(set);
     });
 }
 
-void arrow_scan_init_local(duckdb_v2_table_function_init_local_info_handle info,
+void arrow_scan_init_local(duckdb_v2_data_source_init_local_info_handle info,
                            duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     report(err, [&] {
         V2Error e;
         void* global_state = nullptr;
         void* bind_data = nullptr;
-        e.check(duckdb_v2_table_function_init_local_get_global_state(info, &global_state, e.out()));
-        e.check(duckdb_v2_table_function_init_local_get_bind_data(info, &bind_data, e.out()));
+        e.check(duckdb_v2_data_source_init_local_get_global_state(info, &global_state, e.out()));
+        e.check(duckdb_v2_data_source_init_local_get_bind_data(info, &bind_data, e.out()));
         auto* s = (ArrowScanState*)global_state;
         auto local = std::make_unique<ArrowScanLocal>();
         e.check(duckdb_v2_arrow_importer_create(context, &s->projected, duckdb_vector_size(),
@@ -311,20 +311,20 @@ void arrow_scan_init_local(duckdb_v2_table_function_init_local_info_handle info,
                     ((ArrowScanBind*)bind_data)->key + "': ");
         duckdb_v2_opaque data{local.release(), &arrow_scan_local_destroy, nullptr};
         DUCKDB_V2_ERROR set =
-            duckdb_v2_table_function_init_local_set_local_state(info, &data, e.out());
+            duckdb_v2_data_source_init_local_set_local_state(info, &data, e.out());
         if (set != DUCKDB_V2_ERROR_NONE) arrow_scan_local_destroy(data.ptr);
         e.check(set);
     });
 }
 
-void arrow_scan_function(duckdb_v2_table_function_exec_info_handle info,
+void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
                          duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     report(err, [&] {
         V2Error e;
         void* global_state = nullptr;
         void* local_state = nullptr;
-        e.check(duckdb_v2_table_function_exec_get_global_state(info, &global_state, e.out()));
-        e.check(duckdb_v2_table_function_exec_get_local_state(info, &local_state, e.out()));
+        e.check(duckdb_v2_data_source_exec_get_global_state(info, &global_state, e.out()));
+        e.check(duckdb_v2_data_source_exec_get_local_state(info, &local_state, e.out()));
         auto* s = (ArrowScanState*)global_state;
         auto* local = (ArrowScanLocal*)local_state;
         const std::string failed = "ducky: failed to convert an Arrow batch to a DuckDB chunk: ";
@@ -352,7 +352,7 @@ void arrow_scan_function(duckdb_v2_table_function_exec_info_handle info,
         // Sharing a buffer shares its size, which the engine reads off the first vector.
         duckdb_v2_data_chunk_handle output = nullptr;
         DUCKDB_V2_ERROR code =
-            duckdb_v2_table_function_exec_get_output_chunk(info, &output, e.out());
+            duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out());
         for (idx_t c = 0; code == DUCKDB_V2_ERROR_NONE && c < s->projection.size(); ++c) {
             duckdb_v2_vector_handle out = nullptr, in = nullptr;
             code = duckdb_v2_data_chunk_get_vector(output, c, &out, e.out());
@@ -476,10 +476,19 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
         duckdb_v2_logical_type_destroy(&varchar);
         check(code);
         check(duckdb_v2_table_function_set_bind_callback(f, &arrow_scan_bind, err.out()));
-        check(duckdb_v2_table_function_set_init_global_callback(f, &arrow_scan_init, err.out()));
-        check(
-            duckdb_v2_table_function_set_init_local_callback(f, &arrow_scan_init_local, err.out()));
-        check(duckdb_v2_table_function_set_exec_callback(f, &arrow_scan_function, err.out()));
+        // The function binds the call, and a data source holds the callbacks that scan.
+        // The function copies the data source, so ours goes when this block ends.
+        duckdb_v2_data_source_handle source = nullptr;
+        check(duckdb_v2_data_source_create(factory, &source, err.out()));
+        std::unique_ptr<duckdb_v2_data_source_handle, void (*)(duckdb_v2_data_source_handle*)>
+            source_guard(&source, [](duckdb_v2_data_source_handle* p) {
+                duckdb_v2_data_source_destroy(p);
+            });
+        check(duckdb_v2_data_source_set_init_global_callback(source, &arrow_scan_init, err.out()));
+        check(duckdb_v2_data_source_set_init_local_callback(source, &arrow_scan_init_local,
+                                                            err.out()));
+        check(duckdb_v2_data_source_set_exec_callback(source, &arrow_scan_function, err.out()));
+        check(duckdb_v2_table_function_set_data_source(f, source, err.out()));
         check(duckdb_v2_table_function_set_projection_pushdown(f, true, err.out()));
         {
             // Registration takes the client context lock.
