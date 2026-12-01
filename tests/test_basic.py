@@ -252,3 +252,13 @@ def test_rows_changed(con):
     assert con.execute("DELETE FROM t").rows_changed == 3
     # SELECTs don't report changed rows.
     assert con.execute("SELECT 1").rows_changed == 0
+
+
+def test_none_and_empty_list_parameters(con):
+    # Both bind as the untyped NULL type, which is created once and shared.
+    for _ in range(3):
+        assert con.execute("SELECT ?, ?::INTEGER, ?", [None, None, []]).fetchall() == [
+            (None, None, [])
+        ]
+    other = ducky.connect()
+    assert other.execute("SELECT ? IS NULL", [None]).fetchall() == [(True,)]
