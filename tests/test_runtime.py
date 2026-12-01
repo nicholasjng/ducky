@@ -409,3 +409,29 @@ def test_close_interrupts_a_query_running_on_another_thread():
     assert not t.is_alive(), "close() did not interrupt the running query"
     assert errors
 
+
+def test_to_numpy_lets_other_threads_run():
+    con = ducky.connect()
+    con.execute("CREATE TABLE big AS SELECT i, i * 1.5 AS x, i % 2 AS b FROM range(8000000) t(i)")
+    ticks, stop = [0], threading.Event()
+
+    def tick():
+        while not stop.wait(0.001):
+            ticks[0] += 1
+
+    t = threading.Thread(target=tick)
+    t.start()
+    try:
+        for convert in (
+            lambda r: r.to_numpy(),
+            lambda r: r.to_numpy_folds("b", [0, 1, 2]),
+        ):
+            result = con.sql("SELECT i, x, b FROM big")
+            time.sleep(0.01)
+            before = ticks[0]
+            convert(result)
+            # Without the GIL released, the ticker would not run once during the copy.
+            assert ticks[0] - before >= 2
+    finally:
+        stop.set()
+        t.join()
