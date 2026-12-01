@@ -8,27 +8,23 @@ would be reproducing DuckDB internals in Python.
 
 ## Shared databases and connection pools
 
-**Available C API:** `duckdb_create_instance_cache`,
-`duckdb_get_or_create_from_cache`, `duckdb_destroy_instance_cache`, and
-`duckdb_connect`.
+**Done, without a `Database` class.** `connect()` opens through
+`duckdb_v2_instance_open_shared`, so a second `connect()` on a file shares its
+database when the options match, and `Connection.cursor()` opens another
+connection to any database, in-memory ones included. Each connection has its
+own transaction and statement cache, and runs queries while the others do.
 
-Each ducky `Connection` currently owns both a database and one DuckDB
-connection. Separate `connect(":memory:")` calls therefore see separate data,
-and queries on one connection run one at a time, so concurrent `aexecute()`
-calls on it take turns.
+What the database's functions and scans borrow, the registered callables and
+the Arrow sources, lives in a state in the instance's object cache
+(`duckdb_v2_object_cache_get_or_create`, pinned), where every connection to the
+instance finds it. A registered Arrow object is therefore visible to all
+connections of its database. v2 scopes a replacement scan to a connection, and
+registers one for a whole instance only before any query binds, so every
+connection registers its own.
 
-Expose a `Database` owner with `Database.connect()` and an optional bounded
-pool. Each active query or loader worker would get its own connection while
-sharing the catalog, buffer manager, and in-memory data. This also gives
-`Connection.close()` simpler ownership semantics and provides the foundation
-for asynchronous query concurrency.
-
-C API v2 now has `duckdb_v2_instance_open_shared`, which shares one instance per
-file through the environment and compares startup options, so the owner needs
-no registry of open files. A pool is also what a loader that reads shards on
-several threads needs (see `examples/grain_jax.py`, where each reader thread
-opens its own in-memory database because a connection runs one query at a
-time).
+**Still open:** a bounded pool that hands cursors to loader workers and to
+concurrent `aexecute()` calls, which still take turns on one connection.
+`examples/grain_jax.py` opens a connection per reader thread by hand.
 
 ## Batch-producing table functions
 
@@ -51,10 +47,19 @@ files, row groups, or remote requests before producing batches.
 
 As of `6cbf0a37` the scan callbacks live on a v2 data source. Its exec callback
 can return `BLOCKED` with tasks for the scheduler, so a Python producer that
-waits on I/O need not hold a DuckDB worker. A table in-out function
-(`duckdb_v2_table_function_set_operator`) receives a table argument chunk by
-chunk: the missing piece for a batch UDF that maps a Python function over a
-query's rows and returns a different number of rows or columns.
+waits on I/O need not hold a DuckDB worker. Ducky does not use it yet: a
+generator blocks its thread whatever the engine does, so it pays off only for a
+producer that hands out something to wait on, such as a future per batch.
+
+**Done for transforms.** `Connection.create_batch_function` registers a table
+in-out function (`duckdb_v2_table_function_set_operator`): `FROM f((SELECT
+...))` hands the callable the subquery's rows as RecordBatches, on several
+threads, and takes back any number of rows of the declared columns. A simple
+function maps 57M rows/s. An operator's callbacks get the operator's user data
+and not the function's, so the function's context travels in the bind data.
+The importer takes one array at a time, so a chunked result is combined first.
+It has no end-of-input hook yet: v2 forbids a finalize callback when the table
+argument is correlated, which registration cannot know.
 
 ## Parallel Arrow conversion
 
