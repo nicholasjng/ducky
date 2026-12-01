@@ -1,6 +1,7 @@
 """Tests for Connection.register_arrow."""
 
 import gc
+import weakref
 
 import pyarrow as pa
 import pytest
@@ -146,3 +147,117 @@ def test_unknown_table_still_errors(con) -> None:
     con.register_arrow("known", pa.table({"i": pa.array([1], pa.int64())}))
     with pytest.raises(ducky.Error, match=r"(?i)nonexistent"):
         con.sql("SELECT * FROM nonexistent").fetchall()
+
+
+class _CountingSource:
+    """Counts the streams a scan opens. ``stated`` adds the schema half of the capsule interface."""
+
+    def __init__(self, table, stated):
+        self.table, self.streams = table, 0
+        if stated:
+            self.__arrow_c_schema__ = table.schema.__arrow_c_schema__
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        self.streams += 1
+        return self.table.__arrow_c_stream__(requested_schema)
+
+
+def test_a_source_that_states_its_schema_is_streamed_once_per_scan(con):
+    table = pa.table({"a": [1, 2, 3], "s": ["x", "y", "z"]})
+    stated, unstated = _CountingSource(table, True), _CountingSource(table, False)
+    con.register_arrow("stated", stated)
+    con.register_arrow("unstated", unstated)
+    assert con.sql("SELECT sum(a), max(s) FROM stated").fetchall() == [(6, "z")]
+    assert stated.streams == 1
+    assert con.sql("SELECT sum(a), max(s) FROM stated").fetchall() == [(6, "z")]
+    assert stated.streams == 2
+    # Without a stated schema, planning opens a stream to read it.
+    assert con.sql("SELECT sum(a) FROM unstated").fetchall() == [(6,)]
+    assert unstated.streams == 2
+
+
+def test_replacing_a_source_whose_destructor_scans(con):
+    # The replaced object is destroyed outside the registry's lock, which its destructor needs.
+    class Source:
+        def __init__(self, table):
+            self.table = table
+
+        def __arrow_c_stream__(self, requested_schema=None):
+            return self.table.__arrow_c_stream__(requested_schema)
+
+        def __del__(self):
+            seen.append(con.sql("SELECT count(*) FROM other").fetchall())
+
+    seen = []
+    con.register_arrow("other", pa.table({"a": [1]}))
+    con.register_arrow("src", Source(pa.table({"a": [1, 2]})))
+    con.register_arrow("src", pa.table({"a": [1, 2, 3]}))
+    assert seen == [[(1,)]]
+    assert con.sql("SELECT count(*) FROM src").fetchall() == [(3,)]
+
+
+def test_registering_in_a_rolled_back_transaction_keeps_the_scan(con):
+    # The scan function is the database's, and must not go with a connection's transaction.
+    con.execute("BEGIN")
+    con.register_arrow("t", pa.table({"x": [1]}))
+    cur = con.cursor()
+    assert cur.sql("SELECT count(*) FROM t").fetchall() == [(1,)]
+    con.execute("ROLLBACK")
+    assert con.sql("SELECT count(*) FROM t").fetchall() == [(1,)]
+    con.register_arrow("u", pa.table({"x": [1, 2]}))
+    assert cur.sql("SELECT count(*) FROM u").fetchall() == [(2,)]
+
+
+def test_unregister_arrow_releases_the_source(con):
+    source = _CountingSource(pa.table({"x": [1, 2]}), stated=True)
+    ref = weakref.ref(source)
+    con.register_arrow("t", source)
+    del source
+    cur = con.cursor()
+    assert cur.sql("SELECT count(*) FROM t").fetchall() == [(2,)]
+    # Another connection keeps the database's sources alive, so closing this one frees nothing.
+    cur.unregister_arrow("T")
+    gc.collect()
+    assert ref() is None
+    for c in (con, cur):
+        with pytest.raises(ducky.Error, match="does not exist"):
+            c.sql("SELECT count(*) FROM t")
+    con.unregister_arrow("t")  # not registered: nothing to do
+
+
+class _RestatedSource:
+    """States one schema and streams another, as a data frame with its own string layout may."""
+
+    def __init__(self, table, stated):
+        self.table, self.stated = table, stated
+
+    def __arrow_c_schema__(self):
+        if self.stated is None:
+            raise RuntimeError("no schema today")
+        return self.stated.__arrow_c_schema__()
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        return self.table.__arrow_c_stream__(requested_schema)
+
+
+def test_a_stated_schema_may_differ_in_layout_from_the_stream(con):
+    table = pa.table({"a": [1, 2], "s": pa.array(["x", "y"], pa.large_string())})
+    stated = pa.schema([("a", pa.int64()), ("s", pa.string())])
+    con.register_arrow("t", _RestatedSource(table, stated))
+    assert con.sql("SELECT sum(a), max(s) FROM t").fetchall() == [(3, "y")]
+    assert con.sql("SELECT sum(a), max(s) FROM t").fetchall() == [(3, "y")]
+
+
+def test_a_stated_schema_of_other_types_is_refused(con):
+    table = pa.table({"a": [1, 2]})
+    con.register_arrow("t", _RestatedSource(table, pa.schema([("a", pa.string())])))
+    with pytest.raises(ducky.Error, match="schema"):
+        con.sql("SELECT a FROM t").fetchall()
+    con.register_arrow("t", _RestatedSource(table, pa.schema([("b", pa.int64())])))
+    with pytest.raises(ducky.Error, match="schema"):
+        con.sql("SELECT * FROM t").fetchall()
+
+
+def test_a_source_that_fails_to_state_its_schema_is_planned_from_its_stream(con):
+    con.register_arrow("t", _RestatedSource(pa.table({"a": [1, 2]}), None))
+    assert con.sql("SELECT sum(a) FROM t").fetchall() == [(3,)]
