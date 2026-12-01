@@ -59,3 +59,8 @@ void create_scalar_function(Connection& con, const std::string& name, nb::callab
 void create_arrow_scalar_function(Connection& con, const std::string& name, nb::callable fn,
                                   nb::object parameters, const std::string& return_type,
                                   bool record_batch);
+
+// A table function over a table argument: `fn` maps each chunk of it, as a RecordBatch, to rows
+// of `columns`.
+void create_batch_function(Connection& con, const std::string& name, nb::callable fn,
+                           nb::object columns);
