@@ -70,7 +70,7 @@ index 00000000..be94dd57
 + * @return DUCKDB_V2_ERROR
 + */
 +DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create_arrow_exporter(
-+    duckdb_v2_connection_handle conn, const duckdb_v2_logical_type_handle *types, const char **names,
++    duckdb_v2_connection_handle conn, const duckdb_v2_logical_type_handle *types, const char *const *names,
 +    const idx_t *names_lengths, idx_t count, idx_t batch_size, duckdb_v2_arrow_exporter_handle *out_exporter,
 +    duckdb_v2_error_info_handle *err);
 +#endif
@@ -106,7 +106,7 @@ index f305b7b1..8219ecc5 100644
 +namespace {
 +
 +unique_ptr<CV2ArrowExporter> CreateArrowExporter(ClientContext &ctx, const duckdb_v2_logical_type_handle *types,
-+                                                 const char **names, const idx_t *names_lengths, idx_t count,
++                                                 const char *const *names, const idx_t *names_lengths, idx_t count,
 +                                                 idx_t batch_size) {
 +	auto exporter = make_uniq<CV2ArrowExporter>();
 +	exporter->batch_size = batch_size;
@@ -133,7 +133,7 @@ index f305b7b1..8219ecc5 100644
 +} // namespace duckdb::capiv2
 +
  DUCKDB_V2_ERROR duckdb_v2_arrow_exporter_create(duckdb_v2_context_handle context,
-                                                 const duckdb_v2_logical_type_handle *types, const char **names,
+                                                 const duckdb_v2_logical_type_handle *types, const char *const *names,
                                                  const idx_t *names_lengths, idx_t count, idx_t batch_size,
 @@ -510,24 +544,31 @@ DUCKDB_V2_ERROR duckdb_v2_arrow_exporter_create(duckdb_v2_context_handle context
  		return NullArgumentError(err, __func__, "names");
@@ -165,7 +165,7 @@ index f305b7b1..8219ecc5 100644
 +
 +DUCKDB_V2_ERROR duckdb_v2_connection_create_arrow_exporter(duckdb_v2_connection_handle conn,
 +                                                           const duckdb_v2_logical_type_handle *types,
-+                                                           const char **names, const idx_t *names_lengths, idx_t count,
++                                                           const char *const *names, const idx_t *names_lengths, idx_t count,
 +                                                           idx_t batch_size,
 +                                                           duckdb_v2_arrow_exporter_handle *out_exporter,
 +                                                           duckdb_v2_error_info_handle *err) {

@@ -10,12 +10,12 @@ the states when the statement ends, after its executor (and result collector)
 is gone, following EXECUTE into the prepared statement whose plan it reuses.
 
 diff --git a/src/execution/physical_plan_generator.cpp b/src/execution/physical_plan_generator.cpp
-index 1acf4ba3..442b1d66 100644
+index 9fab4a9fad4..7eeca637b58 100644
 --- a/src/execution/physical_plan_generator.cpp
 +++ b/src/execution/physical_plan_generator.cpp
-@@ -15,6 +15,15 @@
- 
- namespace duckdb {
+@@ -65,6 +65,15 @@ private:
+ 	reference_map_t<const LogicalOperator, LogicalSubtreeProperties> properties;
+ };
  
 +void PhysicalPlan::ReleaseOperatorStates() {
 +	for (auto &op : ops) {
@@ -30,7 +30,7 @@ index 1acf4ba3..442b1d66 100644
  }
  
 diff --git a/src/include/duckdb/execution/physical_plan_generator.hpp b/src/include/duckdb/execution/physical_plan_generator.hpp
-index fb4b2e5e..00f75bb7 100644
+index fd7664a31f8..126b10a47f3 100644
 --- a/src/include/duckdb/execution/physical_plan_generator.hpp
 +++ b/src/include/duckdb/execution/physical_plan_generator.hpp
 @@ -67,6 +67,9 @@ public:
@@ -44,7 +44,7 @@ index fb4b2e5e..00f75bb7 100644
  private:
  	//! The arena allocator storing the physical operator memory.
 diff --git a/src/main/client_context_execution.cpp b/src/main/client_context_execution.cpp
-index cd44cfc4..8ff04f02 100644
+index 7f230d89cd0..1cceff02743 100644
 --- a/src/main/client_context_execution.cpp
 +++ b/src/main/client_context_execution.cpp
 @@ -19,6 +19,7 @@
@@ -55,7 +55,7 @@ index cd44cfc4..8ff04f02 100644
  #include "duckdb/main/query_profiler.hpp"
  #include "duckdb/main/query_result.hpp"
  #include "duckdb/main/result_format.hpp"
-@@ -595,7 +596,12 @@ ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_
+@@ -621,7 +622,12 @@ ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_
  		active_query->executor.reset();
  	}
  	active_query->progress_bar.reset();
