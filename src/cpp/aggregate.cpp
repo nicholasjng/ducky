@@ -371,4 +371,5 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
             duckdb_v2_connection_register_aggregate_function(handle->connection_v2, f, err.out());
     }
     check(code);
+    handle->state->plan_generation++;
 }

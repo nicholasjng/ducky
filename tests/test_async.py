@@ -120,3 +120,30 @@ async def test_cancellation_keeps_event_loop_responsive():
     heartbeat.cancel()
     assert ticks > 0
     assert (await con.aexecute("SELECT 1")).fetchitem() == 1
+
+
+async def test_aexecute_shares_the_statement_cache_and_the_profile_sink(con):
+    seen = []
+    con.set_profile_sink(lambda query, tree: seen.append(query))
+    for k in range(3):
+        assert (await con.aexecute("SELECT ? + 1", [k])).fetchall() == [(k + 1,)]
+    assert seen == ["SELECT ? + 1"] * 3
+    con.set_profile_sink(None)
+    # A plan that execute() cached serves aexecute(), and is replanned after a schema change.
+    con.execute("CREATE TABLE t (a INTEGER)")
+    con.execute("INSERT INTO t VALUES (1)")
+    assert con.sql("SELECT * FROM t").fetchall() == [(1,)]
+    assert (await con.asql("SELECT * FROM t")).fetchall() == [(1,)]
+    con.execute("ALTER TABLE t ADD COLUMN b VARCHAR DEFAULT 'x'")
+    assert (await con.asql("SELECT * FROM t")).fetchall() == [(1, "x")]
+    assert con.sql("SELECT * FROM t").fetchall() == [(1, "x")]
+
+
+async def test_aexecute_binds_parameters_as_execute_does(con):
+    con.execute("CREATE TABLE t (a TINYINT, b FLOAT, c VARCHAR)")
+    await con.aexecute("INSERT INTO t VALUES (?, ?, ?)", [1, 1.5, None])
+    with pytest.raises(ducky.Error, match="unknown named parameter"):
+        await con.aexecute("SELECT $a", {"b": 1})
+    assert (await con.aexecute("SELECT * FROM t WHERE a = $a", {"a": 1})).fetchall() == [
+        (1, 1.5, None)
+    ]

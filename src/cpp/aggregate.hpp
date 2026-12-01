@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "database.hpp"
 #include "function.hpp"
 
 namespace nb = nanobind;
@@ -12,7 +13,7 @@ namespace nb = nanobind;
 class Connection;
 
 struct AggregateUDFContext {
-    nb::handle cls;  // kept alive by the DuckDBHandle
+    Kept cls;  // owned by the database's state, until this context goes
     std::vector<const TypeSpec*> param_types;
     const TypeSpec* return_type;
 };

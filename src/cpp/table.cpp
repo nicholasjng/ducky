@@ -314,7 +314,8 @@ void table_bind(duckdb_v2_function_bind_info_handle info,
                 result, col_name.data(), col_name.size(), ctx->col_types[i], e.out()));
         }
 
-        auto bd = std::make_unique<TableUDFBindData>(TableUDFBindData{ctx->factory, python_args});
+        auto bd =
+            std::make_unique<TableUDFBindData>(TableUDFBindData{ctx->factory.get(), python_args});
         duckdb_v2_opaque data{bd.get(), &gil_delete<TableUDFBindData>, nullptr};
         e.check(duckdb_v2_function_bind_set_bind_data(info, &data, e.out()));
         // NOLINTNEXTLINE(bugprone-unused-return-value)
@@ -504,4 +505,5 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
         code = duckdb_v2_connection_register_table_function(connection, f, err.out());
     }
     check(code);
+    handle->state->plan_generation++;
 }

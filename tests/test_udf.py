@@ -548,3 +548,36 @@ def test_constant_arguments(con):
     ]
     assert con.sql("SELECT add(2, 3)").fetchall() == [(5,)]
     assert con.sql("SELECT count(add(i, NULL)) FROM range(5000) t(i)").fetchall() == [(0,)]
+
+
+def test_replacing_a_function_frees_the_old_callable_and_replans(con):
+    import gc
+    import weakref
+
+    refs = []
+    for k in range(4):
+
+        def add(a, k=k):
+            return a + k
+
+        refs.append(weakref.ref(add))
+        con.create_function("add_k", add, ["BIGINT"], "BIGINT")
+        del add
+        # The same text every time: a cached plan would still call the function it bound.
+        assert con.sql("SELECT add_k(1)").fetchall() == [(1 + k,)]
+    gc.collect()
+    assert [r() is not None for r in refs] == [False, False, False, True]
+    con.close()
+    gc.collect()
+    assert refs[-1]() is None
+
+
+def test_replacing_a_function_replans_on_other_connections(con):
+    cur = con.cursor()
+    con.create_function("f", lambda a: a + 1, ["BIGINT"], "BIGINT")
+    prepared = cur.prepare("SELECT f(1)")
+    assert cur.sql("SELECT f(1)").fetchall() == [(2,)]
+    assert prepared.execute().fetchall() == [(2,)]
+    con.create_function("f", lambda a: a + 10, ["BIGINT"], "BIGINT")
+    assert cur.sql("SELECT f(1)").fetchall() == [(11,)]
+    assert prepared.execute().fetchall() == [(11,)]
