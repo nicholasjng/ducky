@@ -16,6 +16,16 @@ def test_varchar_in_out(con):
     assert rows == [("HI",), ("THERE",), (None,)]
 
 
+def test_return_schema_follows_arrow_settings(con):
+    # The result is cast to the return type's Arrow type, which the settings change.
+    con.create_arrow_function("up", pc.utf8_upper, parameters=["VARCHAR"], return_type="VARCHAR")
+    assert con.sql("SELECT up('a')").fetchall() == [("A",)]
+    con.execute("SET arrow_large_buffer_size = true")
+    assert con.sql("SELECT up('b')").fetchall() == [("B",)]
+    con.execute("SET arrow_large_buffer_size = false")
+    assert con.sql("SELECT up('c')").fetchall() == [("C",)]
+
+
 def test_multi_arg_positional(con):
 
     def concat(a, b):

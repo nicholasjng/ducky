@@ -410,12 +410,6 @@ struct ArrowUDFContext {
     //   record_batch=false, dict_style=true  → fn({"name": col, ...})  [dict of pa.Array]
     bool record_batch = false;
     bool dict_style = false;
-    // Arrow view of `return_type`, built on the first call so registration needs no pyarrow.
-    // Filled under the GIL by ensure_out_schema.
-    nb::object out_schema;  // pa.Schema, one field
-    nb::object out_type;    // that field's pa.DataType
-    // Workers can enter ensure_out_schema concurrently on free-threaded builds.
-    nb::ft_mutex out_schema_mu;
 
     ArrowUDFContext() = default;
     ArrowUDFContext(const ArrowUDFContext&) = delete;
@@ -457,9 +451,13 @@ struct ChunkGuard {
 struct ArrowUDFLocal {
     ExporterGuard in;   // the arguments, to Arrow
     ImporterGuard out;  // the result, from Arrow
+    // Arrow view of the return type, built under the GIL on the worker's first chunk.
+    // It lives with the importer because both follow the query's Arrow settings.
+    // Kept across queries, it would cast a result to `string` that an importer made after
+    // `SET arrow_large_buffer_size = true` reads as `large_string`.
+    nb::object out_schema;  // pa.Schema, one field
+    nb::object out_type;    // that field's pa.DataType
 };
-
-void arrow_udf_local_destroy(void* ptr) { delete (ArrowUDFLocal*)ptr; }
 
 void arrow_udf_init(duckdb_v2_scalar_function_init_info_handle info,
                     duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
@@ -488,18 +486,19 @@ void arrow_udf_init(duckdb_v2_scalar_function_init_info_handle info,
         SchemaRelease schema_guard{&schema};
         e.check(duckdb_v2_arrow_importer_create(context, &schema, 0, &local->out.importer, e.out()),
                 failed);
-        duckdb_v2_opaque data{local.get(), &arrow_udf_local_destroy, nullptr};
+        // The Python objects need the GIL to go, which the destroying thread may lack.
+        duckdb_v2_opaque data{local.get(), &gil_delete<ArrowUDFLocal>, nullptr};
         e.check(duckdb_v2_scalar_function_init_set_init_data(info, &data, e.out()));
         // NOLINTNEXTLINE(bugprone-unused-return-value)
         (void)local.release();
     });
 }
 
-// Cached on the context, since every chunk exports with it.
+// Cached per worker, since every chunk exports with it.
 // Needs the GIL.
-void ensure_out_schema(ArrowUDFContext* ctx, duckdb_v2_context_handle context) {
-    nb::ft_lock_guard lock(ctx->out_schema_mu);
-    if (ctx->out_type.is_valid()) return;
+void ensure_out_schema(ArrowUDFLocal* local, ArrowUDFContext* ctx,
+                       duckdb_v2_context_handle context) {
+    if (local->out_type.is_valid()) return;
     const std::string failed = "ducky: failed to build the Arrow schema for the UDF return type: ";
     V2Error e;
     const char* name = "x";
@@ -513,8 +512,8 @@ void ensure_out_schema(ArrowUDFContext* ctx, duckdb_v2_context_handle context) {
     SchemaRelease guard{&target};
     nb::object schema = pyarrow_api().schema_import((uintptr_t)(&target));
     target.release = nullptr;  // pyarrow took ownership
-    ctx->out_schema = schema;
-    ctx->out_type = schema.attr("field")(0).attr("type");
+    local->out_schema = schema;
+    local->out_type = schema.attr("field")(0).attr("type");
 }
 
 void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
@@ -579,13 +578,13 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         // pyarrow's kernels widen types: pc.multiply on two DECIMAL(5,2) yields DECIMAL(11,4).
         // duckdb_v2_vector_reference below rejects a type the output vector doesn't share.
         // Casting here lets pyarrow reject a genuinely incompatible return.
-        ensure_out_schema(ctx, context);
-        if (!nb::cast<bool>(result.attr("type").attr("equals")(ctx->out_type))) {
-            result = result.attr("cast")(ctx->out_type);
+        ensure_out_schema(local, ctx, context);
+        if (!nb::cast<bool>(result.attr("type").attr("equals")(local->out_type))) {
+            result = result.attr("cast")(local->out_type);
         }
         nb::list out_arrays;
         out_arrays.append(result);
-        nb::object out_rb = pa.from_arrays(out_arrays, "schema"_a = ctx->out_schema);
+        nb::object out_rb = pa.from_arrays(out_arrays, "schema"_a = local->out_schema);
 
         ArrowPair out;
         out_rb.attr("_export_to_c")((uintptr_t)(&out.array), (uintptr_t)(&out.schema));
