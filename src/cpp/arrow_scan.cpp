@@ -46,6 +46,15 @@ struct ArrowScanBind {
     ArrowRegistry* reg = nullptr;      // kept alive by the table function's user data
     std::vector<std::string> formats;  // per column: the plan's Arrow layout, checked
     std::vector<std::string> names;    // against each execution's stream
+    // The plan's column types, which a stream of another layout must still convert to.
+    std::vector<duckdb_v2_logical_type_handle> types;
+
+    ArrowScanBind() = default;
+    ArrowScanBind(const ArrowScanBind&) = delete;
+    ArrowScanBind& operator=(const ArrowScanBind&) = delete;
+    ~ArrowScanBind() {
+        for (duckdb_v2_logical_type_handle& type : types) duckdb_v2_logical_type_destroy(&type);
+    }
 };
 
 void arrow_scan_bind_destroy(void* ptr) { delete (ArrowScanBind*)ptr; }
@@ -118,6 +127,69 @@ nb::object source_stream(ArrowRegistry* reg, const std::string& key, bool consum
         throw DuckyError("ducky: '" + key + "' did not yield an 'arrow_array_stream' capsule");
     }
     return capsule;
+}
+
+// A source's schema, for planning.
+// Requires the GIL, also to destroy it.
+struct SourceSchema {
+    nb::object holder;    // the capsule the schema is borrowed from, if any
+    ArrowSchema owned{};  // else read off a stream
+    ArrowSchema* schema = nullptr;
+
+    SourceSchema() = default;
+    SourceSchema(const SourceSchema&) = delete;
+    SourceSchema& operator=(const SourceSchema&) = delete;
+    ~SourceSchema() {
+        if (owned.release) owned.release(&owned);
+    }
+};
+
+// The schema an object states without producing a stream, through the Arrow PyCapsule interface.
+// The object's own, or its `schema` attribute's, as a pyarrow.RecordBatchReader has it.
+// False when it states none.
+bool stated_schema(nb::handle object, SourceSchema& out) {
+    nb::object provider;
+    if (nb::hasattr(object, "__arrow_c_schema__")) {
+        provider = nb::borrow(object);
+    } else if (nb::hasattr(object, "schema")) {
+        nb::object schema = object.attr("schema");
+        if (nb::hasattr(schema, "__arrow_c_schema__")) provider = std::move(schema);
+    }
+    if (!provider.is_valid()) return false;
+    nb::object capsule;
+    try {
+        capsule = provider.attr("__arrow_c_schema__")();
+    } catch (nb::python_error&) {
+        // The stream states the schema too, and reports what is wrong with the source.
+        return false;
+    }
+    auto* schema = (ArrowSchema*)PyCapsule_GetPointer(capsule.ptr(), "arrow_schema");
+    if (!schema) {
+        PyErr_Clear();
+        return false;
+    }
+    // A table's schema is a struct of its columns. Anything else is read off the stream.
+    if (!schema->format || std::strcmp(schema->format, "+s") != 0) return false;
+    out.holder = std::move(capsule);
+    out.schema = schema;
+    return true;
+}
+
+// A reusable source makes a stream for every scan, and making one can cost a conversion or a
+// query. Planning therefore asks the object for its schema, and opens a stream only if it has
+// none to state. A one-shot source's stream is already open, and reading its schema takes no rows.
+void source_schema(ArrowRegistry* reg, const std::string& key, SourceSchema& out) {
+    nb::object object;
+    {
+        std::lock_guard<std::mutex> lock(reg->mu);
+        auto it = reg->sources.find(key);
+        if (it != reg->sources.end() && !it->second.stream.is_valid()) object = it->second.object;
+    }
+    if (object.is_valid() && stated_schema(object, out)) return;
+    ArrowArrayStream* stream = nullptr;
+    out.holder = source_stream(reg, key, /*consume=*/false, stream);
+    if (stream->get_schema(stream, &out.owned) != 0) throw_stream_error(stream, "get_schema");
+    out.schema = &out.owned;
 }
 
 // Owns the original array, releasing it with every child when released itself.
@@ -204,11 +276,9 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
 
         // Only the schema is read here, since resolving the column types needs no data.
         // A one-shot source must keep its batches for the scan.
-        ArrowArrayStream* stream = nullptr;
-        nb::object capsule = source_stream(bind->reg, bind->key, /*consume=*/false, stream);
-        ArrowSchema schema{};
-        if (stream->get_schema(stream, &schema) != 0) throw_stream_error(stream, "get_schema");
-        SchemaRelease schema_guard{&schema};
+        SourceSchema source;
+        source_schema(bind->reg, bind->key, source);
+        ArrowSchema& schema = *source.schema;
 
         const std::string failed =
             "ducky: failed to convert the Arrow schema of '" + bind->key + "': ";
@@ -228,9 +298,13 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
             if (code != DUCKDB_V2_ERROR_NONE) break;
             code = duckdb_v2_table_function_bind_add_result_column(result, name, length, type,
                                                                    e.out());
+            if (code != DUCKDB_V2_ERROR_NONE) break;
             ArrowSchema* child = schema.children ? schema.children[i] : nullptr;
             bind->names.emplace_back(name, length);
             bind->formats.emplace_back(child && child->format ? child->format : "");
+            duckdb_v2_logical_type_handle copy = nullptr;
+            code = duckdb_v2_logical_type_copy(type, &copy, e.out());
+            if (code == DUCKDB_V2_ERROR_NONE) bind->types.push_back(copy);
         }
         duckdb_v2_schema_destroy(&types);
         e.check(code, failed);
@@ -240,6 +314,36 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
         if (set != DUCKDB_V2_ERROR_NONE) arrow_scan_bind_destroy(data.ptr);
         e.check(set);
     });
+}
+
+// Whether a stream of another Arrow layout than the plan's still yields the plan's column types.
+// A source may state its schema in one layout and stream another: string, large_string and
+// string_view are all VARCHAR. The importers convert from the stream's schema, so the layout
+// is free to differ.
+bool converts_to_plan_types(duckdb_v2_context_handle context, ArrowSchema& schema,
+                            const ArrowScanBind& bind) {
+    V2Error e;
+    const std::string failed = "ducky: failed to convert the Arrow schema of '" + bind.key + "': ";
+    duckdb_v2_arrow_importer_handle importer = nullptr;
+    e.check(duckdb_v2_arrow_importer_create(context, &schema, 0, &importer, e.out()), failed);
+    duckdb_v2_schema_handle types = nullptr;
+    DUCKDB_V2_ERROR code = duckdb_v2_arrow_importer_get_schema(importer, &types, e.out());
+    duckdb_v2_arrow_importer_destroy(&importer);
+    e.check(code, failed);
+    idx_t n_cols = 0;
+    code = duckdb_v2_schema_get_count(types, &n_cols, e.out());
+    bool same = n_cols == bind.types.size();
+    for (idx_t i = 0; code == DUCKDB_V2_ERROR_NONE && same && i < n_cols; ++i) {
+        const char* name = nullptr;
+        idx_t length = 0;
+        duckdb_v2_logical_type_handle type = nullptr;  // borrowed
+        code = duckdb_v2_schema_get_field(types, i, &name, &length, &type, e.out());
+        if (code != DUCKDB_V2_ERROR_NONE) break;
+        code = duckdb_v2_logical_type_is_equal(type, bind.types[i], &same, e.out());
+    }
+    duckdb_v2_schema_destroy(&types);
+    e.check(code, failed);
+    return same;
 }
 
 void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
@@ -260,11 +364,13 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
         }
         // The plan's types came from the schema at bind time.
         bool same = (idx_t)schema.n_children == b->formats.size();
+        bool same_layout = true;
         for (idx_t i = 0; same && i < b->formats.size(); ++i) {
             ArrowSchema* child = schema.children[i];
-            same = child && child->format && b->formats[i] == child->format &&
-                   b->names[i] == (child->name ? child->name : "");
+            same = child && child->format && b->names[i] == (child->name ? child->name : "");
+            same_layout = same_layout && same && b->formats[i] == child->format;
         }
+        if (same && !same_layout) same = converts_to_plan_types(context, schema, *b);
         if (!same) {
             throw DuckyError("ducky: the Arrow source '" + b->key +
                              "' changed its schema since the query was planned; prepare "
@@ -351,8 +457,7 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         // For primitive types, the chunk's flat vectors are views of the Arrow batch's own.
         // Sharing a buffer shares its size, which the engine reads off the first vector.
         duckdb_v2_data_chunk_handle output = nullptr;
-        DUCKDB_V2_ERROR code =
-            duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out());
+        DUCKDB_V2_ERROR code = duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out());
         for (idx_t c = 0; code == DUCKDB_V2_ERROR_NONE && c < s->projection.size(); ++c) {
             duckdb_v2_vector_handle out = nullptr, in = nullptr;
             code = duckdb_v2_data_chunk_get_vector(output, c, &out, e.out());
@@ -430,8 +535,11 @@ void register_arrow_source(ArrowRegistry& registry, const std::string& name, nb:
     } else {
         source.object = std::move(obj);
     }
+    // A replaced source is destroyed after unlocking: its destructor may run Python code that
+    // drops the GIL, and a scan on another thread takes the lock while it holds the GIL.
+    std::string key = lowercase(name);
     std::lock_guard<std::mutex> lock(registry.mu);
-    registry.sources[lowercase(name)] = std::move(source);  // insert / overwrite (GIL held)
+    std::swap(registry.sources[key], source);
 }
 
 bool unregister_arrow_source(ArrowRegistry& registry, const std::string& name) {
@@ -497,9 +605,8 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
         duckdb_v2_data_source_handle source = nullptr;
         check(duckdb_v2_data_source_create(factory, &source, err.out()));
         std::unique_ptr<duckdb_v2_data_source_handle, void (*)(duckdb_v2_data_source_handle*)>
-            source_guard(&source, [](duckdb_v2_data_source_handle* p) {
-                duckdb_v2_data_source_destroy(p);
-            });
+            source_guard(&source,
+                         [](duckdb_v2_data_source_handle* p) { duckdb_v2_data_source_destroy(p); });
         check(duckdb_v2_data_source_set_init_global_callback(source, &arrow_scan_init, err.out()));
         check(duckdb_v2_data_source_set_init_local_callback(source, &arrow_scan_init_local,
                                                             err.out()));
