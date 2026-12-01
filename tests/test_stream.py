@@ -297,3 +297,25 @@ def test_validation():
         ducky.stream("x.parquet", fields=FIELDS, batch_size=0)
     with pytest.raises(ValueError, match="shard"):
         ducky.stream("x.parquet", fields={"y": ducky.vector("y")}, batch_size=1, shard=(2, 2))
+
+
+@pytest.mark.parametrize("batch_size", [1, 7, 64, 100, 1000])
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_batcher_keeps_rows_in_order_across_blocks(batch_size, drop_last):
+    from ducky._stream import _Batcher
+
+    batcher = _Batcher(batch_size, drop_last, None, None)
+    sizes = [3, 100, 1, 64, 250, 7, 0, 99]
+    start, out = 0, []
+    for k in sizes:
+        block = {"a": np.arange(start, start + k), "b": np.arange(start, start + k)[:, None] * 2.0}
+        start += k
+        for batch in batcher.push(block):
+            assert len(batch["a"]) == batch_size
+            out.append(batch)
+        block["a"][:] = -1  # neither a batch nor the rows left over may alias the block
+    out.extend(batcher.finish())
+    rows = np.concatenate([b["a"] for b in out]) if out else np.empty(0, dtype=int)
+    kept = (start // batch_size) * batch_size if drop_last else start
+    assert rows.tolist() == list(range(kept))
+    assert all((b["b"][:, 0] == b["a"] * 2.0).all() for b in out)

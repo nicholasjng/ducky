@@ -104,20 +104,30 @@ class _Batcher:
         self.capacity = capacity
         self.rng = rng
         self.bufs: dict[str, np.ndarray] = {}
-        self.n = 0
+        self.n = 0  # rows waiting
+        self.head = 0  # where they start; only front takes move it
 
     def push(self, block: dict[str, np.ndarray]) -> Iterator[dict[str, np.ndarray]]:
         k = len(next(iter(block.values())))
-        self._reserve(block, self.n + k)
-        for name, arr in block.items():
-            self.bufs[name][self.n : self.n + k] = arr
-        self.n += k
-        if self.capacity is None:
-            while self.n >= self.batch_size:
-                yield self._take_front()
-        else:
+        if self.capacity is not None:
+            self._append(block, 0, k)
             while self.n >= max(self.capacity, self.batch_size):
                 yield self._take_random()
+            return
+        bs, at = self.batch_size, 0
+        if self.n:
+            # Rows left over from the last block come first, topped up from this one.
+            at = min(k, bs - self.n)
+            self._append(block, 0, at)
+            if self.n < bs:
+                return
+            yield self._take_front()
+        # Whole batches are cut from the block itself.
+        # Passing them through the buffer would copy every row twice.
+        while k - at >= bs:
+            yield {name: arr[at : at + bs].copy() for name, arr in block.items()}
+            at += bs
+        self._append(block, at, k)
 
     def finish(self) -> Iterator[dict[str, np.ndarray]]:
         if self.capacity is not None and self.n and self.rng is not None:
@@ -127,28 +137,46 @@ class _Batcher:
         while self.n >= self.batch_size:
             yield self._take_front()
         if self.n and not self.drop_last:
-            yield {name: buf[: self.n].copy() for name, buf in self.bufs.items()}
-            self.n = 0
+            yield self._take_front(self.n)
+
+    def _append(self, block: dict[str, np.ndarray], lo: int, hi: int) -> None:
+        """Add rows ``lo`` to ``hi`` of ``block`` behind the waiting rows."""
+        if hi <= lo:
+            return
+        self._reserve(block, self.n + hi - lo)
+        end = self.head + self.n
+        for name, arr in block.items():
+            self.bufs[name][end : end + hi - lo] = arr[lo:hi]
+        self.n += hi - lo
 
     def _reserve(self, block: dict[str, np.ndarray], rows: int) -> None:
+        """Make room for ``rows`` waiting rows, starting at the front of the buffers."""
         import numpy as np
 
         have = len(next(iter(self.bufs.values()))) if self.bufs else 0
-        if rows <= have:
+        if self.head + rows <= have:
             return
-        cap = max(rows, (self.capacity or 0) + self.batch_size, 2 * have)
+        cap = have if rows <= have else max(rows, (self.capacity or 0) + self.batch_size, 2 * have)
+        live = slice(self.head, self.head + self.n)
         for name, arr in block.items():
+            old = self.bufs.get(name)
+            if cap == have and old is not None:
+                # The rows already taken left room at the front.
+                old[: self.n] = old[live]
+                continue
             grown = np.empty((cap, *arr.shape[1:]), dtype=arr.dtype)
-            if name in self.bufs:
-                grown[: self.n] = self.bufs[name][: self.n]
+            if old is not None:
+                grown[: self.n] = old[live]
             self.bufs[name] = grown
+        self.head = 0
 
-    def _take_front(self) -> dict[str, np.ndarray]:
-        bs, n = self.batch_size, self.n
-        out = {name: buf[:bs].copy() for name, buf in self.bufs.items()}
-        for buf in self.bufs.values():
-            buf[: n - bs] = buf[bs:n]
-        self.n = n - bs
+    def _take_front(self, rows: int | None = None) -> dict[str, np.ndarray]:
+        # Advancing `head` leaves the other rows in place.
+        # Moving them forward on every batch would move a block's rows once per batch cut from it.
+        bs = self.batch_size if rows is None else rows
+        out = {name: buf[self.head : self.head + bs].copy() for name, buf in self.bufs.items()}
+        self.n -= bs
+        self.head = self.head + bs if self.n else 0
         return out
 
     def _take_random(self) -> dict[str, np.ndarray]:
