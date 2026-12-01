@@ -1,6 +1,6 @@
 # DuckDB C API v2
 
-*Reviewed 2026-11-14 against DuckDB `5c8008b4`.*
+*Reviewed 2026-12-01 against DuckDB `6cbf0a37`.*
 
 DuckDB C API v2 is a redesigned C interface in `duckdb_v2.h`. Its version is
 independent of the DuckDB engine version: a DuckDB 2.1 development build can
@@ -33,8 +33,10 @@ Every v2 function is unstable. DuckDB PR #27410 ("Mark C API v2 unstable",
 2026-10-16) demoted the whole surface, which had been marked stable at v2.0.0,
 because it is still being worked on. The `v2.0-cyanoptera` release branch
 matches. Consumers must define `DUCKDB_V2_API_ALLOW_UNSTABLE=1` to see any
-declaration, and the surface keeps changing (`duckdb_v2_str` parameters were
-removed on 2026-11-05).
+declaration, and the surface keeps changing: `duckdb_v2_str` parameters were
+removed on 2026-11-05, and between `5c8008b4` and `6cbf0a37` a table function's
+scan callbacks moved to a data source (70 functions renamed) and `names`
+arrays became `const char *const *`. The header grew from 655 to 765 functions.
 
 Ducky statically links its pinned DuckDB revision, so it can compile against
 the unstable surface, but each pin bump may break v2 code. V1 remains supported
@@ -73,21 +75,44 @@ Actual concurrency still requires separate connections, created by the shared
   long arrays into chunks of a given batch size, carrying short remainders into
   the next array. It covers the windowing that `append_arrow` and the Arrow scan
   build on `patches/0007-capi-vector-reference-slice.patch`.
-- **Table functions.** A claim batch callback hands work to threads one batch
+- **Table functions and data sources.** A table function binds the call, and
+  a data source (`data_source_create`, `table_function_set_data_source`) holds
+  the callbacks that scan: init, exec, progress, metrics, partition data and
+  claim batch. A copy function scans with one too. An exec callback can report
+  `BLOCKED` and add tasks (`data_source_exec_add_task`) that the scheduler runs
+  before it is called again, which lets a scan read ahead without holding a
+  worker. A claim batch callback hands work to threads one batch
   at a time, and `bind_set_order_preservation(NO_ORDER)` lets such a scan run in
   parallel into results, INSERT, and COPY, and a partition data callback keeps
   insertion order while running in parallel. A stats callback lets the
   optimizer prune scans and answer `min()` and `max()`, and a filter pushdown
   callback lets the function inspect and accept the query's predicates.
+- **Table in-out functions.** `table_function_set_operator` makes a table
+  function transform an input, its arguments or a table argument, chunk by
+  chunk, with global and local state and a finalize callback. That is the shape
+  of a Python function mapped over a query's rows in batches.
 - **Instances and connections.** Environments, instances, and
   `connection_create` support one database shared by several connections.
+  `instance_open_shared` returns a handle to the instance that already has a
+  file open, which v1's instance cache did, so a `Database` owner needs no
+  registry of its own. `connection_create_in_transaction` opens a connection
+  inside a callback's transaction, for a bind callback that reads a table.
 - **Collections as statement inputs.** `statement_add_collection` exposes a
   column data collection to one statement as a named common table expression,
   read again on every execution. Collections support parallel append and scan.
 - **Type parsing.** `factory_create_type_from_text` parses SQL type text,
   including nested, enum, and catalog types, without the
   `SELECT CAST(NULL AS ...)` query ducky ran on a private connection.
-- **Smaller additions.** Typed query metrics (`connection_get_query_metrics`),
+- **Secrets, object cache, connection state.** Secrets can be created, looked
+  up and given custom providers without SQL. An instance's object cache holds
+  caller data under the buffer manager's memory limit. A connection state gets
+  callbacks at query begin and end and at transaction begin, commit and
+  rollback, and can write to the profile.
+- **Smaller additions.** `connection_get_profiling_information` renders the
+  profiler's own text, JSON, HTML or Mermaid output through a sink.
+  `value_variant_to_value` reads a VARIANT back as a typed value. A table
+  function declared `CONSISTENT_WITHIN_QUERY` lets the optimizer share
+  identical scans. Typed query metrics (`connection_get_query_metrics`),
   a thread-safe progress snapshot (`connection_progress_get`), scalar functions
   whose return type depends on their arguments (a resolve types callback),
   `vector_cast` and `value_cast` with SQL `CAST` and `TRY_CAST` semantics,
@@ -149,6 +174,9 @@ until then.
    - Telling a table function's `count(*)` from a scan of its first column.
      Ducky's Arrow scan converts a column it does not read.
    - Registering a filesystem without a C++ adapter.
+   - A type id for SQLNULL. Only parsing `"NULL"` creates the type of an untyped
+     NULL parameter, which takes the context lock and runs a transaction: about
+     14 µs for each `None` bound. Ducky parses it once per process.
    - `value_get_ubigint` converts a query metric's DOUBLE duration, such as
      0.0003, to 0 without an error, so a caller that tries the integer getters
      first reads every timing as 0.
@@ -183,8 +211,8 @@ query takes 33 µs, as with v1's collector, and 10M rows of two columns take
 28 ms.
 
 The appender reads its target's columns through `connection_describe_table`,
-which reports generated columns, and the Arrow scan is a v2 table function and
-replacement scan. Each scan worker converts vector-size windows of the current
+which reports generated columns, and the Arrow scan is a v2 table function,
+scanning with a data source, and a replacement scan. Each scan worker converts vector-size windows of the current
 batch with its own Arrow importer, outside the scan's lock. Windows are Arrow
 slices of the batch, so neither the importer nor `append_arrow`, which windows
 long batches the same way for the v1 appender, needs a vector slice. Against
@@ -197,7 +225,9 @@ execution, so a plan keeps the Arrow schema it was bound with. A ducky
 `PreparedStatement` therefore prepares again after any Arrow registration on its
 connection, while SQL `PREPARE` reports the changed schema instead.
 
-Python table functions, scalar UDFs, and aggregates are v2 functions. Their types parse
+Python table functions, scalar UDFs, and aggregates are v2 functions. A table
+function scans with a data source that has no user data, so its callbacks read
+the function's. Their types parse
 through the connection's factory, which resolves catalog types in its open
 transaction and runs no query, so the private connection ducky parsed types on,
 and the v1 database handle it needed, are gone. A table function writes each

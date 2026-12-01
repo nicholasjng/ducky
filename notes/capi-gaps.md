@@ -1,6 +1,6 @@
 # DuckDB API gaps for data loading and wrangling
 
-*Reviewed 2026-11-10 against DuckDB `77fa3df`.*
+*Reviewed 2026-12-01 against DuckDB `6cbf0a37`.*
 
 This note tracks additions that would materially improve ducky's data-wrangling
 and ML data-loading workflows. It excludes extension-author APIs whose main use
@@ -23,6 +23,13 @@ sharing the catalog, buffer manager, and in-memory data. This also gives
 `Connection.close()` simpler ownership semantics and provides the foundation
 for asynchronous query concurrency.
 
+C API v2 now has `duckdb_v2_instance_open_shared`, which shares one instance per
+file through the environment and compares startup options, so the owner needs
+no registry of open files. A pool is also what a loader that reads shards on
+several threads needs (see `examples/grain_jax.py`, where each reader thread
+opens its own in-memory database because a connection runs one query at a
+time).
+
 ## Batch-producing table functions
 
 **Available C API:** table-function bind, global and local initialization,
@@ -41,6 +48,13 @@ unstable (see [capi-v2.md](capi-v2.md)), has a filter pushdown callback, and
 claim batch, order preservation, partition data, and stats callbacks that fit a
 parallel batch producer. Filter pushdown would let Python data sources prune
 files, row groups, or remote requests before producing batches.
+
+As of `6cbf0a37` the scan callbacks live on a v2 data source. Its exec callback
+can return `BLOCKED` with tasks for the scheduler, so a Python producer that
+waits on I/O need not hold a DuckDB worker. A table in-out function
+(`duckdb_v2_table_function_set_operator`) receives a table argument chunk by
+chunk: the missing piece for a batch UDF that maps a Python function over a
+query's rows and returns a different number of rows or columns.
 
 ## Parallel Arrow conversion
 
