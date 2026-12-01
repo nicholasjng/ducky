@@ -60,8 +60,8 @@ to its end in parallel needs it retained, which
 `patches/0011-capi-v2-result-retain.patch` adds as `result_retain`. See
 [What ducky needs from v2](#what-ducky-needs-from-v2).
 
-Actual concurrency still requires separate connections, created by the shared
-`Database` and pool proposed in [capi-gaps.md](capi-gaps.md).
+Actual concurrency requires separate connections, which `Connection.cursor()`
+and `Pool` create (see [capi-gaps.md](capi-gaps.md)).
 
 ## Relevant additions for ducky
 
@@ -262,7 +262,11 @@ result runs as it is fetched, so runtime errors surface on fetch, as with v1.
 Async queries step the same way: `execute_tasks` runs steps and waits in
 `result_wait` while workers own the remaining tasks, replacing v1's pending
 results and the sleep backoff. Interrupting is v2's `connection_interrupt`,
-which a result reports as cancelled rather than failed.
+which a result reports as cancelled rather than failed. An async query takes its
+statement from the connection's cache and returns it there, binds parameters to
+the planned types and reaches the profile sink, as `execute()` does. `close()`
+interrupts only while a query runs to its result: a streaming result that is
+being read survives it.
 
 Against v1, most reads of 10M rows are faster: `to_numpy` takes 20 ms
 instead of 24, a streaming one 30 instead of 46, and
