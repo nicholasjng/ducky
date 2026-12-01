@@ -579,6 +579,13 @@ class Connection:
         allow_unsigned_extensions=True when connecting.
         """
 
+    def cursor(self) -> Connection:
+        """
+        Open another connection to this connection's database. It has its own transaction
+        and runs queries while this one does, and sees the same tables, functions and
+        registered Arrow objects.
+        """
+
     def close(self) -> None:
         """Close the connection."""
 

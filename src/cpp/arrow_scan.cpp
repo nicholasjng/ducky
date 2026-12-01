@@ -434,26 +434,42 @@ void register_arrow_source(ArrowRegistry& registry, const std::string& name, nb:
     registry.sources[lowercase(name)] = std::move(source);  // insert / overwrite (GIL held)
 }
 
-std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
-    std::shared_ptr<DuckDBHandle> handle = con.open_handle();
-    duckdb_v2_connection_handle connection = handle->connection_v2;
-    auto reg = std::make_shared<ArrowRegistry>();
+bool unregister_arrow_source(ArrowRegistry& registry, const std::string& name) {
+    // Destroyed after unlocking, as a replaced source is.
+    ArrowSource dropped;
+    std::string key = lowercase(name);
+    std::lock_guard<std::mutex> lock(registry.mu);
+    auto it = registry.sources.find(key);
+    if (it == registry.sources.end()) return false;
+    dropped = std::move(it.value());
+    registry.sources.erase(it);
+    return true;
+}
 
+namespace {
+
+// Strong references: the function and the replacement scans are catalogued on the database or
+// its connections. A cached plan or a PreparedStatement can re-bind them after the Connection
+// is gone.
+// A setter that fails leaves the data with us.
+template <typename Setter, typename Handle>
+void set_registry(const std::shared_ptr<ArrowRegistry>& reg, Setter setter, Handle handle,
+                  V2Error& err, const std::string& failed) {
+    duckdb_v2_opaque data = registry_ref(reg);
+    DUCKDB_V2_ERROR code = setter(handle, &data, err.out());
+    if (code != DUCKDB_V2_ERROR_NONE) registry_ref_destroy(data.ptr);
+    err.check(code, failed);
+}
+
+}  // namespace
+
+void install_arrow_scan_function(duckdb_v2_connection_handle connection,
+                                 const std::shared_ptr<ArrowRegistry>& reg) {
     const std::string failed = "ducky: failed to register the Arrow scan table function: ";
     V2Error err;
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(connection, &factory, err.out()));
-    // Strong references: the function and the replacement scan are catalogued on the database.
-    // A cached plan or a PreparedStatement can re-bind them after the Connection is gone.
-    // A setter that fails leaves the data with us.
-    auto set_registry = [&](auto setter, auto handle) {
-        duckdb_v2_opaque data = registry_ref(reg);
-        DUCKDB_V2_ERROR code = setter(handle, &data, err.out());
-        if (code != DUCKDB_V2_ERROR_NONE) registry_ref_destroy(data.ptr);
-        check(code);
-    };
-
     {
         duckdb_v2_table_function_handle f = nullptr;
         check(duckdb_v2_table_function_create(factory, &f, err.out()));
@@ -461,7 +477,7 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
             f_guard(&f, [](duckdb_v2_table_function_handle* p) {
                 duckdb_v2_table_function_destroy(p);
             });
-        set_registry(&duckdb_v2_table_function_set_user_data, f);
+        set_registry(reg, &duckdb_v2_table_function_set_user_data, f, err, failed);
         check(duckdb_v2_table_function_set_name(f, SCAN_FUNCTION, std::strlen(SCAN_FUNCTION),
                                                 err.out()));
         duckdb_v2_function_signature_handle sig = nullptr;
@@ -498,14 +514,22 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
         }
         check(code);
     }
+}
 
+void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
+                                    const std::shared_ptr<ArrowRegistry>& reg) {
+    const std::string failed = "ducky: failed to register the Arrow replacement scan: ";
+    V2Error err;
+    auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
+    duckdb_v2_factory_handle factory = nullptr;
+    check(duckdb_v2_connection_get_factory(connection, &factory, err.out()));
     duckdb_v2_replacement_scan_handle scan = nullptr;
     check(duckdb_v2_replacement_scan_create(factory, &scan, err.out()));
     std::unique_ptr<duckdb_v2_replacement_scan_handle, void (*)(duckdb_v2_replacement_scan_handle*)>
         scan_guard(&scan, [](duckdb_v2_replacement_scan_handle* p) {
             duckdb_v2_replacement_scan_destroy(p);
         });
-    set_registry(&duckdb_v2_replacement_scan_set_user_data, scan);
+    set_registry(reg, &duckdb_v2_replacement_scan_set_user_data, scan, err, failed);
     check(duckdb_v2_replacement_scan_set_callback(scan, &arrow_replacement_scan, err.out()));
     DUCKDB_V2_ERROR code;
     {
@@ -513,5 +537,4 @@ std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con) {
         code = duckdb_v2_connection_register_replacement_scan(connection, scan, err.out());
     }
     check(code);
-    return reg;
 }

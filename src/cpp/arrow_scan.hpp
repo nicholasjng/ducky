@@ -8,6 +8,7 @@
 #include <string>
 
 #include "duckdb.h"
+#include "v2.hpp"
 
 namespace nb = nanobind;
 
@@ -22,7 +23,7 @@ struct ArrowSource {
     bool consumed = false;
 };
 
-// Per-connection Arrow sources for replacement scans.
+// A database's Arrow sources for replacement scans, shared by its connections.
 struct ArrowRegistry {
     ArrowRegistry() = default;
     ArrowRegistry(const ArrowRegistry&) = delete;
@@ -35,7 +36,18 @@ struct ArrowRegistry {
     tsl::robin_map<std::string, ArrowSource> sources;
 };
 
-std::shared_ptr<ArrowRegistry> install_arrow_scan(Connection& con);
+// The table function that scans a source, catalogued on the database: once per database.
+// `connection` must have no transaction open, whose rollback would remove the function.
+void install_arrow_scan_function(duckdb_v2_connection_handle connection,
+                                 const std::shared_ptr<ArrowRegistry>& registry);
+// The scan that resolves a source's name to that function. v2 scopes it to a connection, and
+// can register one for the whole instance only before any query binds, so every connection
+// gets its own.
+void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
+                                    const std::shared_ptr<ArrowRegistry>& registry);
 
 // Requires the GIL.
 void register_arrow_source(ArrowRegistry& registry, const std::string& name, nb::object obj);
+// False when no source has the name.
+// Requires the GIL.
+bool unregister_arrow_source(ArrowRegistry& registry, const std::string& name);

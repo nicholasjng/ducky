@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import sys
@@ -80,13 +81,90 @@ def test_file_database_spills_next_to_its_file(tmp_path):
     )
 
 
-def test_opening_an_open_file_again_raises(tmp_path):
+def test_opening_an_open_file_again_shares_its_database(tmp_path):
     path = str(tmp_path / "open.db")
     con = ducky.connect(path)
-    with pytest.raises(ducky.Error, match="conflict"):
-        ducky.connect(path)
+    con.execute("CREATE TABLE t AS SELECT 42 AS x")
+    con.create_function("twice", lambda a: a * 2, ["BIGINT"], "BIGINT")
+    other = ducky.connect(path)
+    assert other.sql("SELECT twice(x) FROM t").fetchall() == [(84,)]
+    # The first connection's function outlives it, while the database is open.
     con.close()
-    ducky.connect(path).close()
+    gc.collect()
+    assert other.sql("SELECT twice(x) FROM t").fetchall() == [(84,)]
+    other.close()
+    assert ducky.connect(path).sql("SELECT x FROM t").fetchall() == [(42,)]
+
+
+def test_opening_an_open_file_with_other_options_raises(tmp_path):
+    path = str(tmp_path / "open.db")
+    con = ducky.connect(path)
+    with pytest.raises(ducky.Error):
+        ducky.connect(path, threads=1)
+    con.close()
+    ducky.connect(path, threads=1).close()
+
+
+def test_in_memory_databases_are_separate():
+    a, b = ducky.connect(), ducky.connect()
+    a.execute("CREATE TABLE t AS SELECT 1 AS x")
+    with pytest.raises(ducky.Error):
+        b.sql("SELECT * FROM t")
+
+
+def test_cursor_shares_the_database_and_runs_concurrently():
+    con = ducky.connect()
+    con.execute("CREATE TABLE t AS SELECT i FROM range(1000) r(i)")
+    cur = con.cursor()
+    again = cur.cursor()
+    stream = con.sql("SELECT i FROM t ORDER BY i", streaming=True)
+    assert stream.fetchone() == (0,)
+    # A second query on `con` would close the stream. A cursor's does not.
+    assert cur.sql("SELECT count(*) FROM t").fetchall() == [(1000,)]
+    assert stream.fetchone() == (1,)
+    # A cursor has its own transaction.
+    cur.execute("BEGIN")
+    cur.execute("INSERT INTO t VALUES (-1)")
+    assert again.sql("SELECT count(*) FROM t").fetchall() == [(1000,)]
+    cur.execute("COMMIT")
+    assert again.sql("SELECT count(*) FROM t").fetchall() == [(1001,)]
+    # The database outlives the connection that opened it.
+    stream = None
+    con.close()
+    assert again.sql("SELECT min(i) FROM t").fetchall() == [(-1,)]
+
+
+def test_cursors_share_arrow_registrations_and_functions():
+    pa = pytest.importorskip("pyarrow")
+    con = ducky.connect()
+    cur = con.cursor()
+    cur.register_arrow("src", pa.table({"a": [1, 2, 3]}))
+    con.create_function("inc", lambda a: a + 1, ["BIGINT"], "BIGINT")
+    assert con.sql("SELECT sum(a) FROM src").fetchall() == [(6,)]
+    assert cur.sql("SELECT sum(inc(a)) FROM src").fetchall() == [(9,)]
+    # A changed schema reaches the plans the other connection cached.
+    cur.register_arrow("src", pa.table({"a": ["x"]}))
+    assert con.sql("SELECT a FROM src").fetchall() == [("x",)]
+    # Closing one connection keeps the sources of the database the other still uses.
+    cur.close()
+    assert con.sql("SELECT a FROM src").fetchall() == [("x",)]
+
+
+def test_cursor_threads_read_one_in_memory_table():
+    con = ducky.connect()
+    con.execute("CREATE TABLE t AS SELECT i FROM range(100000) r(i)")
+    totals = []
+
+    def read(cur):
+        totals.append(cur.sql("SELECT sum(i) FROM t").fetchall()[0][0])
+        cur.close()
+
+    threads = [threading.Thread(target=read, args=(con.cursor(),)) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert totals == [sum(range(100000))] * 8
 
 
 def test_config_options_returns_known_keys():
