@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "database.hpp"
 #include "v2.hpp"
 
 namespace nb = nanobind;
@@ -12,7 +13,7 @@ namespace nb = nanobind;
 class Connection;
 
 struct TableUDFContext {
-    nb::handle factory;  // kept alive by the DuckDBHandle
+    Kept factory;  // owned by the database's state, until this context goes
     std::vector<std::string> col_names;
     std::vector<duckdb_v2_logical_type_handle> col_types;  // owned
     std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> col_type_ids;

@@ -377,3 +377,35 @@ def test_profiling_info_after_close_raises(con):
     con.close()
     with pytest.raises(ducky.Error, match="closed"):
         con.get_profiling_info()
+
+
+def test_streaming_result_outlives_close():
+    con = ducky.connect()
+    result = con.sql("SELECT i FROM range(500000) t(i)", streaming=True)
+    first = result.fetch_numpy_chunk()
+    assert first is not None
+    con.close()
+    rows = len(first["i"])
+    while (chunk := result.fetch_numpy_chunk()) is not None:
+        rows += len(chunk["i"])
+    assert rows == 500000
+
+
+def test_close_interrupts_a_query_running_on_another_thread():
+    con = ducky.connect(threads=2)
+    errors = []
+
+    def run():
+        try:
+            con.sql("SELECT count(*) FROM range(100000000000) t(i) WHERE i % 7 = 3").fetchall()
+        except ducky.Error as e:
+            errors.append(str(e))
+
+    t = threading.Thread(target=run)
+    t.start()
+    time.sleep(0.2)
+    con.close()
+    t.join(10)
+    assert not t.is_alive(), "close() did not interrupt the running query"
+    assert errors
+

@@ -395,9 +395,9 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
         // An empty list has no element to take its type from.
         duckdb_v2_logical_type_handle child_type = nullptr;
         if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
-        return made(duckdb_v2_value_create_list(
-            factory_, child_type, children.empty() ? nullptr : children.data(),
-            (idx_t)children.size(), &out, err.out()));
+        return made(duckdb_v2_value_create_list(factory_, child_type,
+                                                children.empty() ? nullptr : children.data(),
+                                                (idx_t)children.size(), &out, err.out()));
     }
     if (nb::isinstance<nb::dict>(value)) {
         std::vector<std::string> names;
@@ -741,7 +741,8 @@ Connection* Connection::cursor() {
     {
         // ~DuckDBHandle releases the GIL too, should this fail.
         release_gil_if_held release;
-        code = duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2, err.out());
+        code = duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2,
+                                           err.out());
     }
     err.check(code, "ducky: failed to open a cursor: ");
     handle->connection = duckdb_v2_connection_get_v1(handle->connection_v2);
@@ -798,8 +799,9 @@ Connection::Connection(const std::string& database, nb::object config) {
     }
     err.check(code, failed);
     handle->state = database_state(handle->instance->handle);
-    err.check(duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2, err.out()),
-              "ducky: failed to connect to '" + database + "': ");
+    err.check(
+        duckdb_v2_connection_create(handle->instance->handle, &handle->connection_v2, err.out()),
+        "ducky: failed to connect to '" + database + "': ");
     handle->connection = duckdb_v2_connection_get_v1(handle->connection_v2);
     install_arrow_replacement_scan(handle->connection_v2, handle->state->arrow_registry);
     {
@@ -1069,7 +1071,7 @@ void Connection::register_arrow(const std::string& name, nb::object obj) {
     std::shared_ptr<DatabaseState> state = open_handle()->state;
     register_arrow_source(*state->arrow_registry, name, std::move(obj));
     // Re-registering may change the schema, so this and the other connections plan again.
-    state->arrow_generation++;
+    state->plan_generation++;
 }
 
 void Connection::unregister_arrow(const std::string& name) {
@@ -1092,8 +1094,9 @@ void Connection::close() {
         handle = std::move(handle_);
     }
     // A query on another thread holds its own handle reference, so the connection outlives it.
-    // The next query clears the interrupt flag, so surviving results and statements are unaffected.
-    if (handle && handle->connection_v2) {
+    // It is interrupted, so that it ends soon. A streaming result that is only being read is not:
+    // an interrupt would end it, and results outlive their connection.
+    if (handle && handle->connection_v2 && handle->running.load() > 0) {
         duckdb_v2_connection_interrupt(handle->connection_v2, nullptr);
     }
     statement_cache_clear();
@@ -1161,6 +1164,7 @@ bool caches_statement(DUCKDB_V2_STATEMENT_TYPE type) {
         case DUCKDB_V2_STATEMENT_TYPE_INSERT:
         case DUCKDB_V2_STATEMENT_TYPE_UPDATE:
         case DUCKDB_V2_STATEMENT_TYPE_DELETE:
+        case DUCKDB_V2_STATEMENT_TYPE_MERGE_INTO:
         case DUCKDB_V2_STATEMENT_TYPE_EXPLAIN:
         case DUCKDB_V2_STATEMENT_TYPE_COPY:
         case DUCKDB_V2_STATEMENT_TYPE_ANALYZE:
@@ -1276,9 +1280,9 @@ void Connection::statement_cache_retire(const std::string& query,
 }
 
 std::unique_ptr<V2Prepared> Connection::statement_cache_checkout(const std::string& query) {
-    // An Arrow registration on any connection to the database may change a schema plans bound.
+    // A registration on any connection to the database may replace what plans bound.
     if (std::shared_ptr<DuckDBHandle> handle = this->handle()) {
-        uint64_t generation = handle->state->arrow_generation.load();
+        uint64_t generation = handle->state->plan_generation.load();
         if (generation != statement_cache_generation_) {
             statement_cache_generation_ = generation;
             statement_cache_clear();
@@ -1335,6 +1339,7 @@ std::shared_ptr<Result> Connection::run(const std::string& query, nb::object par
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     duckdb_v2_connection_handle con = handle->connection_v2;
 
+    RunningQuery running(*handle);
     StatementLease stmt(*this, con, query);
     Execution execution(execute_prepared(con, stmt.get(), parameters), streaming);
     drive(con, execution);
@@ -1359,6 +1364,7 @@ std::shared_ptr<Result> Connection::sql(const std::string& query, nb::object par
 
 void Connection::executemany(const std::string& query, nb::object seq) {
     std::shared_ptr<DuckDBHandle> handle = open_handle();
+    RunningQuery running(*handle);
     StatementLease stmt(*this, handle->connection_v2, query);
     executemany_loop(handle->connection_v2, stmt.get(), seq);
     stmt.retire();
@@ -1369,6 +1375,7 @@ nb::object Connection::arrow_collected_stream(const std::string& query, nb::obje
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     duckdb_v2_connection_handle con = handle->connection_v2;
 
+    RunningQuery running(*handle);
     StatementLease stmt(*this, con, query);
     V2Parameters params(connection_factory(con), parameters, &stmt.get());
     // An Arrow result's workers assemble the Arrow arrays during execution.
@@ -1405,9 +1412,16 @@ nb::object Connection::arrow_collected_stream(const std::string& query, nb::obje
     return nb::steal(capsule);
 }
 
-PendingResult::PendingResult(std::unique_ptr<Execution> execution,
-                             std::shared_ptr<DuckDBHandle> handle)
-    : execution_(std::move(execution)), handle_(std::move(handle)) {}
+PendingResult::PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle,
+                             std::string query, std::unique_ptr<V2Prepared> stmt,
+                             std::unique_ptr<Execution> execution, bool streaming)
+    : connection_(connection),
+      handle_(std::move(handle)),
+      running_(std::make_unique<RunningQuery>(*handle_)),
+      query_(std::move(query)),
+      streaming_(streaming),
+      stmt_(std::move(stmt)),
+      execution_(std::move(execution)) {}
 
 PendingResult::~PendingResult() {
     // Cancel an abandoned coroutine.
@@ -1422,6 +1436,7 @@ void PendingResult::cancel_locked() {
     if (!execution_) return;
     duckdb_v2_connection_interrupt(handle_->connection_v2, nullptr);
     execution_.reset();
+    running_.reset();
 }
 
 PendingState PendingResult::run_locked(std::chrono::steady_clock::time_point deadline) {
@@ -1466,6 +1481,13 @@ std::shared_ptr<Result> PendingResult::materialize() {
         } while (state == PendingState::NOT_READY);
         if (state == PendingState::ERROR) throw DuckyError(error_);
         execution = std::move(execution_);
+        running_.reset();
+    }
+    {
+        // As a query run by execute(): the statement returns to the cache, and the sink sees a
+        // profile. Both are the Connection's, whose other methods hold its critical section.
+        nb::ft_object_guard guard(nb::find(connection_));
+        connection_.finish_statement(query_, std::move(stmt_), handle_->connection_v2, streaming_);
     }
     return std::make_shared<Result>(*execution, handle_);
 }
@@ -1478,31 +1500,31 @@ void PendingResult::drain() {
     cancel_locked();
 }
 
+void Connection::finish_statement(const std::string& query, std::unique_ptr<V2Prepared> stmt,
+                                  duckdb_v2_connection_handle connection, bool streaming) {
+    statement_cache_retire(query, std::move(stmt));
+    // Skip streaming: its query has not finished, so the profile would reflect the previous query.
+    if (!streaming) maybe_emit_profile(connection, query);
+}
+
+// The same statement cache and parameter types as run(), stepped by the caller instead.
 PendingResult* Connection::make_pending(const std::string& query, nb::object parameters,
                                         bool streaming) {
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     duckdb_v2_connection_handle con = handle->connection_v2;
 
-    V2Parameters params(connection_factory(con), parameters);
-    ParsedStatement stmt(con, query);
-    V2Error err;
-    duckdb_v2_result_handle result = nullptr;
-    DUCKDB_V2_ERROR code;
-    {
-        // Binding and planning take the client context lock.
-        release_gil_if_held release;
-        code = duckdb_v2_statement_execute(con, stmt.get(), params.names(), params.name_lengths(),
-                                           params.values(), params.count(), &result, err.out());
-    }
-    err.check(code);
-    auto execution = std::make_unique<Execution>(result, streaming);
-    return new PendingResult(std::move(execution), std::move(handle));
+    std::unique_ptr<V2Prepared> stmt = statement_cache_checkout(query);
+    if (!stmt) stmt = std::make_unique<V2Prepared>(con, query);
+    auto execution =
+        std::make_unique<Execution>(execute_prepared(con, *stmt, parameters), streaming);
+    return new PendingResult(*this, std::move(handle), query, std::move(stmt), std::move(execution),
+                             streaming);
 }
 
 PreparedStatement* Connection::prepare(const std::string& query) {
     std::shared_ptr<DuckDBHandle> handle = open_handle();
     // Read first: a registration racing the prepare makes it prepare again.
-    uint64_t generation = handle->state->arrow_generation.load();
+    uint64_t generation = handle->state->plan_generation.load();
     auto stmt = std::make_unique<V2Prepared>(handle->connection_v2, query);
     return new PreparedStatement(std::move(stmt), std::move(handle), query, generation);
 }
@@ -1529,21 +1551,21 @@ nb::object Connection::columns() const {
 
 PreparedStatement::PreparedStatement(std::unique_ptr<V2Prepared> stmt,
                                      std::shared_ptr<DuckDBHandle> handle, std::string query,
-                                     uint64_t arrow_generation)
+                                     uint64_t plan_generation)
     : stmt_(std::move(stmt)),
       handle_(std::move(handle)),
       query_(std::move(query)),
-      arrow_generation_(arrow_generation) {}
+      plan_generation_(plan_generation) {}
 
 PreparedStatement::~PreparedStatement() = default;
 
 std::unique_lock<std::mutex> PreparedStatement::lock_valid() const {
     std::unique_lock<std::mutex> lock = lock_releasing_gil(mu_);
     if (!stmt_) throw DuckyError("ducky: prepared statement is closed");
-    uint64_t generation = handle_->state->arrow_generation.load();
-    if (generation != arrow_generation_) {
+    uint64_t generation = handle_->state->plan_generation.load();
+    if (generation != plan_generation_) {
         stmt_ = std::make_unique<V2Prepared>(handle_->connection_v2, query_);
-        arrow_generation_ = generation;
+        plan_generation_ = generation;
     }
     return lock;
 }
@@ -1551,6 +1573,7 @@ std::unique_lock<std::mutex> PreparedStatement::lock_valid() const {
 std::shared_ptr<Result> PreparedStatement::execute(nb::object parameters, bool streaming) {
     auto lock = lock_valid();
     duckdb_v2_connection_handle con = handle_->connection_v2;
+    RunningQuery running(*handle_);
     Execution execution(execute_prepared(con, *stmt_, parameters), streaming);
     drive(con, execution);
     return std::make_shared<Result>(execution, handle_);
@@ -1558,6 +1581,7 @@ std::shared_ptr<Result> PreparedStatement::execute(nb::object parameters, bool s
 
 void PreparedStatement::executemany(nb::object seq) {
     auto lock = lock_valid();
+    RunningQuery running(*handle_);
     executemany_loop(handle_->connection_v2, *stmt_, seq);
 }
 

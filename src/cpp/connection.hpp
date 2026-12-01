@@ -24,9 +24,14 @@ struct ArrowRegistry;
 enum class PendingState : int { READY = 0, NOT_READY = 1, ERROR = 2, NO_TASKS = 3 };
 
 // Steppable, so ducky._aio can interleave a query with the event loop.
+class Connection;
+
 class PendingResult {
    public:
-    PendingResult(std::unique_ptr<Execution> execution, std::shared_ptr<DuckDBHandle> handle);
+    // `connection` must outlive it: the statement returns to its cache.
+    PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle, std::string query,
+                  std::unique_ptr<V2Prepared> stmt, std::unique_ptr<Execution> execution,
+                  bool streaming);
     ~PendingResult();
 
     PendingResult(const PendingResult&) = delete;
@@ -48,9 +53,16 @@ class PendingResult {
     void cancel_locked();
 
     std::mutex mu_;
-    std::unique_ptr<Execution> execution_;
     std::string error_;
+    Connection& connection_;
+    // Destroyed last, after the execution and then its statement.
     std::shared_ptr<DuckDBHandle> handle_;
+    // Until the query has its result or is cancelled, so close() interrupts it.
+    std::unique_ptr<RunningQuery> running_;
+    std::string query_;
+    bool streaming_;
+    std::unique_ptr<V2Prepared> stmt_;
+    std::unique_ptr<Execution> execution_;
 };
 
 class Connection {
@@ -79,6 +91,10 @@ class Connection {
                                       uint64_t rows_per_batch);
 
     PendingResult* make_pending(const std::string& query, nb::object parameters, bool streaming);
+    // What follows a successful execution: `stmt` returns to the cache, and the sink gets a
+    // profile.
+    void finish_statement(const std::string& query, std::unique_ptr<V2Prepared> stmt,
+                          duckdb_v2_connection_handle connection, bool streaming);
 
     PreparedStatement* prepare(const std::string& query);
 
@@ -165,7 +181,7 @@ class Connection {
     mutable nb::ft_mutex handle_mu_;
     std::shared_ptr<DuckDBHandle> handle_;
     std::shared_ptr<Result> last_result_;
-    // The database's Arrow registrations the cached statements were planned at.
+    // The database's plan generation the cached statements were planned at.
     uint64_t statement_cache_generation_ = 0;
     // nb::none() when no sink is installed.
     nb::object profile_sink_;

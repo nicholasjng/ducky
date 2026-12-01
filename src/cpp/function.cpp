@@ -170,9 +170,9 @@ void set_row_null(duckdb_v2_vector_handle vector, uint64_t*& validity, idx_t row
 
 // DuckDB hands the trampoline only its extra_info slot, so everything lives here.
 struct UDFContext {
-    // Kept alive by the DuckDBHandle.
-    nb::handle callable;
-    nb::handle init_callable;  // optional per-worker-thread state factory
+    // Owned by the database's state, until this context goes.
+    Kept callable;
+    Kept init_callable;  // optional per-worker-thread state factory
     // Non-empty: the callable receives one dict {name: ndarray}.
     // Empty: it receives the ndarrays as positional arguments.
     std::vector<std::string> param_names;
@@ -397,8 +397,8 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
 }
 
 struct ArrowUDFContext {
-    nb::handle callable;                                     // kept alive by the DuckDBHandle
-    std::vector<std::string> param_names;                    // one entry per parameter
+    Kept callable;                         // owned by the database's state, until this context goes
+    std::vector<std::string> param_names;  // one entry per parameter
     std::vector<duckdb_v2_logical_type_handle> param_types;  // owned
     // Pre-computed views into param_names for zero-alloc trampoline calls.
     std::vector<const char*> param_name_ptrs;
@@ -815,6 +815,7 @@ void create_scalar_function(Connection& con, const std::string& name, nb::callab
     }
     f.set_user_data(std::move(ctx));
     f.register_on(handle->connection_v2);
+    handle->state->plan_generation++;
 }
 
 void create_arrow_scalar_function(Connection& con, const std::string& name, nb::callable fn,
@@ -871,6 +872,7 @@ void create_arrow_scalar_function(Connection& con, const std::string& name, nb::
     check(duckdb_v2_scalar_function_set_exec_callback(f.get(), &arrow_udf_trampoline, err.out()));
     f.set_user_data(std::move(ctx));
     f.register_on(handle->connection_v2);
+    handle->state->plan_generation++;
 }
 
 // ---------------------------------------------------------------------------
@@ -882,7 +884,7 @@ void create_arrow_scalar_function(Connection& con, const std::string& name, nb::
 namespace {
 
 struct BatchFunctionContext {
-    nb::handle callable;  // kept alive by the database's state
+    Kept callable;  // owned by the database's state, until this context goes
     std::vector<std::string> col_names;
     std::vector<duckdb_v2_logical_type_handle> col_types;  // owned
     std::vector<const char*> col_name_ptrs;                // views into col_names
@@ -898,7 +900,8 @@ struct BatchFunctionContext {
 
 // The function's user data. A bound call shares the context: an operator's callbacks get the
 // operator's user data, not the function's, and reach the bind data instead.
-void batch_context_destroy(void* ptr) { delete (std::shared_ptr<BatchFunctionContext>*)ptr; }
+// The last reference drops the callable, which needs the GIL.
+void batch_context_destroy(void* ptr) { gil_delete<std::shared_ptr<BatchFunctionContext>>(ptr); }
 
 // The table argument's columns, which only a call's bind knows.
 struct BatchFunctionBind {
@@ -916,14 +919,14 @@ struct BatchFunctionBind {
     }
 };
 
-void batch_bind_destroy(void* ptr) { delete (BatchFunctionBind*)ptr; }
+void batch_bind_destroy(void* ptr) { gil_delete<BatchFunctionBind>(ptr); }
 
 // A worker's converters and the rows of its last result that are still to be emitted.
 // Destroying it needs the GIL.
 struct BatchFunctionLocal {
-    ExporterGuard in;      // the input chunk, to Arrow
-    ImporterGuard out;     // the result, from Arrow, a vector of rows at a time
-    ChunkGuard next;       // the result's next chunk, if it has one
+    ExporterGuard in;       // the input chunk, to Arrow
+    ImporterGuard out;      // the result, from Arrow, a vector of rows at a time
+    ChunkGuard next;        // the result's next chunk, if it has one
     nb::object out_schema;  // pa.Schema of the declared columns, under the query's settings
 };
 
@@ -984,11 +987,11 @@ void batch_init_local(duckdb_v2_operator_init_local_info_handle info,
         const std::string failed =
             "ducky: failed to build the Arrow schema of a batch function's columns: ";
         ExporterGuard columns;
-        e.check(duckdb_v2_arrow_exporter_create(context, ctx->col_types.data(),
-                                                ctx->col_name_ptrs.data(),
-                                                ctx->col_name_lengths.data(), ctx->col_types.size(),
-                                                0, &columns.exporter, e.out()),
-                failed);
+        e.check(
+            duckdb_v2_arrow_exporter_create(context, ctx->col_types.data(),
+                                            ctx->col_name_ptrs.data(), ctx->col_name_lengths.data(),
+                                            ctx->col_types.size(), 0, &columns.exporter, e.out()),
+            failed);
         ArrowSchema schema{};
         e.check(duckdb_v2_arrow_exporter_get_schema(columns.exporter, &schema, e.out()), failed);
         SchemaRelease schema_guard{&schema};
@@ -1051,9 +1054,9 @@ void batch_emit(duckdb_v2_operator_execute_info_handle info, BatchFunctionLocal*
     V2Error e;
     const std::string failed = "ducky: failed to convert a batch function's result: ";
     if (!local->next.chunk) {
-        e.check(duckdb_v2_arrow_importer_next_chunk(local->out.importer, &local->next.chunk,
-                                                    e.out()),
-                failed);
+        e.check(
+            duckdb_v2_arrow_importer_next_chunk(local->out.importer, &local->next.chunk, e.out()),
+            failed);
         if (!local->next.chunk) return;  // no rows: the next input chunk, please
     }
     ChunkGuard chunk;
@@ -1118,8 +1121,7 @@ void batch_execute(duckdb_v2_operator_execute_info_handle info, duckdb_v2_contex
                 // Consumed: full vectors of the batch are imported zero-copy.
                 // Flushed, so the rows short of a vector end this result instead of waiting.
                 e.check(duckdb_v2_arrow_importer_append(local->out.importer, &out.array,
-                                                        /*consume=*/true, /*flush=*/true,
-                                                        e.out()),
+                                                        /*consume=*/true, /*flush=*/true, e.out()),
                         failed_out);
             }
         }
@@ -1156,9 +1158,8 @@ void create_batch_function(Connection& con, const std::string& name, nb::callabl
     duckdb_v2_table_function_handle f = nullptr;
     check(duckdb_v2_table_function_create(factory, &f, err.out()));
     std::unique_ptr<duckdb_v2_table_function_handle, void (*)(duckdb_v2_table_function_handle*)>
-        f_guard(&f, [](duckdb_v2_table_function_handle* p) {
-            duckdb_v2_table_function_destroy(p);
-        });
+        f_guard(&f,
+                [](duckdb_v2_table_function_handle* p) { duckdb_v2_table_function_destroy(p); });
     check(duckdb_v2_table_function_set_name(f, name.data(), name.size(), err.out()));
     check(duckdb_v2_table_function_set_bind_callback(f, &batch_bind, err.out()));
 
@@ -1190,4 +1191,5 @@ void create_batch_function(Connection& con, const std::string& name, nb::callabl
         code = duckdb_v2_connection_register_table_function(handle->connection_v2, f, err.out());
     }
     check(code);
+    handle->state->plan_generation++;
 }

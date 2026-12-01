@@ -447,7 +447,7 @@ NB_MODULE(_core, m) {
              nb::sig("def make_pending(self, query: str, parameters: list | tuple | "
                      "dict[str, typing.Any] | None = None, streaming: bool = False) "
                      "-> PendingResult"),
-             "Build a steppable pending result.", nb::lock_self())
+             "Build a steppable pending result.", nb::keep_alive<0, 1>(), nb::lock_self())
         .def("prepare", &Connection::prepare, "query"_a,
              nb::sig("def prepare(self, query: str) -> PreparedStatement"),
              "Compile a reusable prepared statement.", nb::lock_self())
@@ -580,7 +580,8 @@ NB_MODULE(_core, m) {
                     "fn: collections.abc.Callable[[pyarrow.RecordBatch], typing.Any], "
                     "columns: dict[str, str]) -> None"),
             "Register a table function over a table: ``FROM name((SELECT ...))``. ``fn`` receives\n"
-            "the table's rows as RecordBatches, on several threads, and returns any number of rows\n"
+            "the table's rows as RecordBatches, on several threads, and returns any number of "
+            "rows\n"
             "of ``columns`` for each: a RecordBatch, a Table, a dict of arrays, or None for none.",
             nb::lock_self())
         .def(

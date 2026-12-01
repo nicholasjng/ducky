@@ -121,9 +121,9 @@ class V2Prepared {
 
 class PreparedStatement {
    public:
-    // `stmt` was prepared from `query` at Arrow registration `arrow_generation`.
+    // `stmt` was prepared from `query` at the database's `plan_generation`.
     PreparedStatement(std::unique_ptr<V2Prepared> stmt, std::shared_ptr<DuckDBHandle> handle,
-                      std::string query, uint64_t arrow_generation);
+                      std::string query, uint64_t plan_generation);
     ~PreparedStatement();
 
     PreparedStatement(const PreparedStatement&) = delete;
@@ -155,7 +155,7 @@ class PreparedStatement {
     mutable std::unique_ptr<V2Prepared> stmt_;
     std::shared_ptr<DuckDBHandle> handle_;
     std::string query_;
-    mutable uint64_t arrow_generation_ = 0;
+    mutable uint64_t plan_generation_ = 0;
     // Guards stmt_.
     // Executions release the GIL, so nb::lock_self alone doesn't keep close() or a re-prepare out.
     mutable std::mutex mu_;
