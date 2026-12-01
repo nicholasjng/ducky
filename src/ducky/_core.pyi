@@ -538,6 +538,15 @@ class Connection:
     ) -> None:
         """Register a table function yielding rows matching ``columns``."""
 
+    def create_batch_function(
+        self, name: str, fn: Callable[[pyarrow.RecordBatch], Any], columns: dict[str, str]
+    ) -> None:
+        """
+        Register a table function over a table: ``FROM name((SELECT ...))``. ``fn`` receives
+        the table's rows as RecordBatches, on several threads, and returns any number of rows
+        of ``columns`` for each: a RecordBatch, a Table, a dict of arrays, or None for none.
+        """
+
     def appender(
         self, table: str, schema: str | None = None, catalog: str | None = None
     ) -> Appender:

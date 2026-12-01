@@ -571,6 +571,19 @@ NB_MODULE(_core, m) {
                     "parameters: list[str], columns: dict[str, str]) -> None"),
             "Register a table function yielding rows matching ``columns``.", nb::lock_self())
         .def(
+            "create_batch_function",
+            [](Connection& self, const std::string& name, nb::callable fn, nb::object columns) {
+                create_batch_function(self, name, fn, columns);
+            },
+            "name"_a, "fn"_a, "columns"_a,
+            nb::sig("def create_batch_function(self, name: str, "
+                    "fn: collections.abc.Callable[[pyarrow.RecordBatch], typing.Any], "
+                    "columns: dict[str, str]) -> None"),
+            "Register a table function over a table: ``FROM name((SELECT ...))``. ``fn`` receives\n"
+            "the table's rows as RecordBatches, on several threads, and returns any number of rows\n"
+            "of ``columns`` for each: a RecordBatch, a Table, a dict of arrays, or None for none.",
+            nb::lock_self())
+        .def(
             "appender",
             [](Connection& self, const std::string& table, std::optional<std::string> schema,
                std::optional<std::string> catalog) {
