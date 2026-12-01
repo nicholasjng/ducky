@@ -198,11 +198,14 @@ at a time on a database that v2 owns.
 
 ## Migration status
 
-Ducky creates every database as a v2 instance in one process-wide environment,
-attaches the path as its default database, and connects through v2. The bridge
-hands the v1 handles to everything not yet migrated. Because the environment
-detects file conflicts across instances, opening a file that the process
-already has open now fails, where v1 opened a second instance on it.
+Ducky opens every database with `instance_open_shared` in one process-wide
+environment and connects through v2. The bridge hands the v1 handles to
+everything not yet migrated. Opening a file that the process already has open
+returns the same instance, where v1 opened a second instance on it, and fails
+only if the options differ. `Connection.cursor()` creates another connection
+from the same instance handle, which a connection and its cursors share, since
+v2 gives no instance back from a connection. Per-database state lives in the
+instance's object cache (see [capi-gaps.md](capi-gaps.md)).
 
 `Connection.arrow()` runs through `prepared_statement_execute_arrow` on the
 cached statement of the query, with parameters converted to v2 values, retains
