@@ -1255,6 +1255,9 @@ nb::list Result::fetchall() {
             }
             PyList_SET_ITEM(list, (Py_ssize_t)i, build_row().release().ptr());
         }
+        // The loop ends on the last row, not on the fetch after it that would free the rows.
+        // Left alone, they would stay next to the list until the result is destroyed.
+        ensure_row();
         return out;
     }
     nb::list out;
