@@ -8,6 +8,7 @@
 
 #include "arrow_abi.h"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "result.hpp"
 #include "result_internal.hpp"
 

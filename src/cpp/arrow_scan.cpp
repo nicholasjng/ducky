@@ -12,6 +12,7 @@
 #include "arrow_util.hpp"
 #include "connection.hpp"
 #include "ducky.hpp"
+#include "gil.hpp"
 
 namespace nb = nanobind;
 

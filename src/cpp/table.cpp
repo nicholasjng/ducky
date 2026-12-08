@@ -11,6 +11,7 @@
 
 #include "connection.hpp"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "py_datetime.hpp"
 
 namespace nb = nanobind;

@@ -15,6 +15,7 @@
 #include "arrow_abi.h"
 #include "chunk.hpp"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "result_internal.hpp"
 #include "types.hpp"
 

@@ -9,6 +9,7 @@
 
 #include "duckdb.h"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "v2.hpp"
 
 struct ArrowRegistry;

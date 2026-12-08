@@ -15,6 +15,7 @@
 #include "connection.hpp"
 #include "duckdb.h"
 #include "function.hpp"
+#include "gil.hpp"
 #include "pending.hpp"
 #include "prepared.hpp"
 #include "result.hpp"
@@ -155,20 +156,7 @@ PyType_Slot connection_slots[] = {
     {0, nullptr},
 };
 
-}  // namespace
-
-NB_MODULE(_core, m) {
-    m.doc() = "ducky: tiny nanobind bindings for the DuckDB C API";
-    m.attr("__duckdb_version__") = duckdb_library_version();
-
-    // NOLINTNEXTLINE(bugprone-unused-raii,bugprone-throw-keyword-missing)
-    nb::exception<DuckyError>(m, "Error");
-
-    nb::class_<DefaultSentinel>(
-        m, "Default", "Type of ``ducky.DEFAULT``, the appender's marker for a column DEFAULT.")
-        .def("__repr__", [](const DefaultSentinel&) { return "ducky.DEFAULT"; });
-    m.attr("DEFAULT") = nb::cast(DefaultSentinel{});
-
+void bind_chunk(nb::module_& m) {
     nb::class_<Chunk>(m, "Chunk", nb::pooled(), "A column-major DuckDB result batch.")
         .def("__len__", &Chunk::size, "Number of rows.")
         .def_prop_ro("columns", &Chunk::column_names, "Column names.")
@@ -209,7 +197,9 @@ NB_MODULE(_core, m) {
             [](nb::object self, nb::object key) { return nb::cast<Chunk&>(self).mlx(key, self); },
             "key"_a, nb::lock_self(), nb::sig("def mlx(self, key: int | str) -> mlx.core.array"),
             "Return a numeric or temporal column, or a fixed-size ARRAY of one, as an MLX array.");
+}
 
+void bind_result(nb::module_& m) {
     nb::class_<Result> result_cls(m, "Result",
                                   "A query result. Iterate or call ``fetch*`` to pull rows.");
     result_cls.def_prop_ro("columns", &Result::column_names, "Column names.")
@@ -292,7 +282,9 @@ NB_MODULE(_core, m) {
                 return row;
             },
             nb::sig("def __next__(self) -> tuple"), nb::lock_self());
+}
 
+void bind_appender(nb::module_& m) {
     nb::class_<Appender>(m, "Appender", "Buffered bulk-insert handle for a table.")
         .def_prop_ro("columns", &Appender::column_names, "Target column names.")
         .def_prop_ro("types", &Appender::column_types, "Target column type names.")
@@ -320,7 +312,9 @@ NB_MODULE(_core, m) {
             "exc_type"_a.none(), "exc_value"_a.none(), "traceback"_a.none(), nb::lock_self(),
             nb::sig("def __exit__(self, exc_type: type[BaseException] | None, exc_value: "
                     "BaseException | None, traceback: types.TracebackType | None) -> None"));
+}
 
+void bind_prepared_statement(nb::module_& m) {
     nb::class_<PreparedStatement>(m, "PreparedStatement", "A reusable compiled SQL statement.")
         .def("execute", &PreparedStatement::execute, "parameters"_a = nb::none(),
              "streaming"_a = false,
@@ -360,7 +354,9 @@ NB_MODULE(_core, m) {
             nb::sig("def __exit__(self, exc_type: type[BaseException] | None, exc_value: "
                     "BaseException | None, traceback: types.TracebackType | None) -> None"),
             nb::lock_self());
+}
 
+void bind_pending_result(nb::module_& m) {
     nb::enum_<PendingState>(m, "PendingState", "State of an async query's executor after a tick.")
         .value("READY", PendingState::READY, "The result is ready to materialize.")
         .value("NOT_READY", PendingState::NOT_READY, "More work remains, so tick again.")
@@ -382,12 +378,10 @@ NB_MODULE(_core, m) {
              "Materialize the finished result once ``execute_task`` reports ``READY``.")
         .def("drain", &PendingResult::drain, nb::sig("def drain(self) -> None"),
              "Interrupt the query and drain the executor (cancellation teardown).");
+}
 
-    nb::class_<Connection> conn_cls(m, "Connection", nb::type_slots(connection_slots),
-                                    "A connection to a DuckDB database.");
-    conn_cls
-        .def(
-            "execute", &Connection::execute, "query"_a, "parameters"_a = nb::none(),
+void bind_connection_queries(nb::class_<Connection>& cls) {
+    cls.def("execute", &Connection::execute, "query"_a, "parameters"_a = nb::none(),
             "streaming"_a = false, nb::rv_policy::reference,
             nb::sig("def execute(self, query: str, parameters: list | tuple | "
                     "dict[str, typing.Any] | None = None, streaming: bool = False) -> Connection"),
@@ -475,10 +469,13 @@ NB_MODULE(_core, m) {
         .def_prop_ro("current_result", &Connection::current_result,
                      nb::sig("def current_result(self) -> Result"),
                      "The latest execute result. Raises if no query has run.", nb::lock_self());
-    def_conversions(conn_cls, [](nb::object self) {
+}
+
+void bind_connection_conversions(nb::class_<Connection>& cls) {
+    def_conversions(cls, [](nb::object self) {
         return nb::cast(nb::cast<Connection&>(self).current_result());
     });
-    conn_cls.def(
+    cls.def(
         "arrow",
         [](nb::object self, const std::string& query, nb::object parameters) {
             return conversions().attr("arrow_query")(self, query, parameters);
@@ -487,7 +484,7 @@ NB_MODULE(_core, m) {
         nb::sig("def arrow(self, query: str, parameters: list | tuple | "
                 "dict[str, typing.Any] | None = None) -> pyarrow.Table"),
         "Execute a query and return its complete Arrow table.");
-    conn_cls.def(
+    cls.def(
         "arrow_reader",
         [](nb::object self, const std::string& query, nb::object parameters,
            uint64_t rows_per_batch) {
@@ -498,7 +495,7 @@ NB_MODULE(_core, m) {
                 "dict[str, typing.Any] | None = None, rows_per_batch: int = 1000000) -> "
                 "pyarrow.RecordBatchReader"),
         "Execute a query and stream batches of up to ``rows_per_batch`` rows.");
-    conn_cls.def(
+    cls.def(
         "to_numpy",
         [](nb::object self, nb::object columns) {
             return nb::cast<Connection&>(self).current_result()->to_numpy(columns);
@@ -508,30 +505,32 @@ NB_MODULE(_core, m) {
                 "-> dict[str, numpy.ndarray]"),
         "Drain the latest result into a {name: numpy.ndarray} dict. Raises on\n"
         "VARCHAR/LIST/STRUCT/MAP, for which arrow() works.");
-    conn_cls
-        .def(
-            "create_function",
-            [](Connection& self, const std::string& name, nb::callable fn, nb::object parameters,
-               nb::object return_type, nb::object varargs, nb::object init, bool is_volatile,
-               bool special_handling) {
-                create_scalar_function(self, name, std::move(fn), parameters, return_type, varargs,
-                                       init, is_volatile, special_handling);
-            },
-            "name"_a, "fn"_a, "parameters"_a = nb::none(), "return_type"_a = nb::none(),
-            "varargs"_a = nb::none(), "init"_a = nb::none(), nb::kw_only(), "volatile"_a = false,
-            "special_handling"_a = false,
-            nb::sig("def create_function(self, name: str, fn: collections.abc.Callable, "
-                    "parameters: list[str] | dict[str, str] | None = None, "
-                    "return_type: str | None = None, "
-                    "varargs: str | None = None, "
-                    "init: collections.abc.Callable[[], typing.Any] | None = None, "
-                    "*, volatile: bool = False, special_handling: bool = False) -> None"),
-            "Register a chunk-wise NumPy scalar UDF. Types may be explicit or inferred. Rows with "
-            "a NULL\n"
-            "argument are not passed to fn and yield NULL. With special_handling, inputs and "
-            "output use\n"
-            "``(values, validity)`` tuples instead.",
-            nb::lock_self())
+}
+
+void bind_connection_functions(nb::class_<Connection>& cls) {
+    cls.def(
+           "create_function",
+           [](Connection& self, const std::string& name, nb::callable fn, nb::object parameters,
+              nb::object return_type, nb::object varargs, nb::object init, bool is_volatile,
+              bool special_handling) {
+               create_scalar_function(self, name, std::move(fn), parameters, return_type, varargs,
+                                      init, is_volatile, special_handling);
+           },
+           "name"_a, "fn"_a, "parameters"_a = nb::none(), "return_type"_a = nb::none(),
+           "varargs"_a = nb::none(), "init"_a = nb::none(), nb::kw_only(), "volatile"_a = false,
+           "special_handling"_a = false,
+           nb::sig("def create_function(self, name: str, fn: collections.abc.Callable, "
+                   "parameters: list[str] | dict[str, str] | None = None, "
+                   "return_type: str | None = None, "
+                   "varargs: str | None = None, "
+                   "init: collections.abc.Callable[[], typing.Any] | None = None, "
+                   "*, volatile: bool = False, special_handling: bool = False) -> None"),
+           "Register a chunk-wise NumPy scalar UDF. Types may be explicit or inferred. Rows with "
+           "a NULL\n"
+           "argument are not passed to fn and yield NULL. With special_handling, inputs and "
+           "output use\n"
+           "``(values, validity)`` tuples instead.",
+           nb::lock_self())
         .def(
             "create_arrow_function",
             [](Connection& self, const std::string& name, nb::callable fn, nb::object parameters,
@@ -585,17 +584,20 @@ NB_MODULE(_core, m) {
             "the table's rows as RecordBatches, on several threads, and returns any number of "
             "rows\n"
             "of ``columns`` for each: a RecordBatch, a Table, a dict of arrays, or None for none.",
-            nb::lock_self())
-        .def(
-            "appender",
-            [](Connection& self, const std::string& table, std::optional<std::string> schema,
-               std::optional<std::string> catalog) {
-                return new Appender(self, table, std::move(schema), std::move(catalog));
-            },
-            "table"_a, "schema"_a = nb::none(), "catalog"_a = nb::none(),
-            nb::sig("def appender(self, table: str, schema: str | None = None, "
-                    "catalog: str | None = None) -> Appender"),
-            "Open a bulk appender for ``table``.", nb::lock_self())
+            nb::lock_self());
+}
+
+void bind_connection_session(nb::class_<Connection>& cls) {
+    cls.def(
+           "appender",
+           [](Connection& self, const std::string& table, std::optional<std::string> schema,
+              std::optional<std::string> catalog) {
+               return new Appender(self, table, std::move(schema), std::move(catalog));
+           },
+           "table"_a, "schema"_a = nb::none(), "catalog"_a = nb::none(),
+           nb::sig("def appender(self, table: str, schema: str | None = None, "
+                   "catalog: str | None = None) -> Appender"),
+           "Open a bulk appender for ``table``.", nb::lock_self())
         .def("interrupt", &Connection::interrupt,
              "Request cancellation of a running query. Thread-safe.")
         .def("progress", &Connection::progress,
@@ -660,7 +662,18 @@ NB_MODULE(_core, m) {
             nb::sig("def __exit__(self, exc_type: type[BaseException] | None, exc_value: "
                     "BaseException | None, traceback: types.TracebackType | None) -> None"),
             nb::lock_self());
+}
 
+void bind_connection(nb::module_& m) {
+    nb::class_<Connection> conn_cls(m, "Connection", nb::type_slots(connection_slots),
+                                    "A connection to a DuckDB database.");
+    bind_connection_queries(conn_cls);
+    bind_connection_conversions(conn_cls);
+    bind_connection_functions(conn_cls);
+    bind_connection_session(conn_cls);
+}
+
+void bind_module_functions(nb::module_& m) {
     m.def(
         "connect",
         [](const std::string& database, nb::object config) {
@@ -688,4 +701,27 @@ NB_MODULE(_core, m) {
         nb::sig("def config_options() -> list[tuple[str, str]]"),
         "Return ``(name, description)`` for every DuckDB setting accepted by "
         ":func:`connect`.");
+}
+
+}  // namespace
+
+NB_MODULE(_core, m) {
+    m.doc() = "ducky: tiny nanobind bindings for the DuckDB C API";
+    m.attr("__duckdb_version__") = duckdb_library_version();
+
+    // NOLINTNEXTLINE(bugprone-unused-raii,bugprone-throw-keyword-missing)
+    nb::exception<DuckyError>(m, "Error");
+
+    nb::class_<DefaultSentinel>(
+        m, "Default", "Type of ``ducky.DEFAULT``, the appender's marker for a column DEFAULT.")
+        .def("__repr__", [](const DefaultSentinel&) { return "ducky.DEFAULT"; });
+    m.attr("DEFAULT") = nb::cast(DefaultSentinel{});
+
+    bind_chunk(m);
+    bind_result(m);
+    bind_appender(m);
+    bind_prepared_statement(m);
+    bind_pending_result(m);
+    bind_connection(m);
+    bind_module_functions(m);
 }
