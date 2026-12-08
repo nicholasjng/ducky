@@ -16,9 +16,10 @@
 #include "chunk.hpp"
 #include "database.hpp"
 #include "duckdb.h"
+#include "nb.hpp"
 #include "v2.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 // Resolved once per column, so nested types, field names and enum values need no lookup per cell.
 struct CellDecoder {
@@ -215,3 +216,5 @@ class Result {
     // Fetches block with the GIL released, so nb::lock_self alone does not serialize consumers.
     std::mutex mu_;
 };
+
+}  // namespace ducky

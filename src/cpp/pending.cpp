@@ -6,6 +6,8 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
+namespace ducky {
+
 PendingResult::PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle,
                              std::string query, std::unique_ptr<V2Prepared> stmt,
                              std::unique_ptr<Execution> execution, bool streaming)
@@ -93,3 +95,5 @@ void PendingResult::drain() {
     std::lock_guard<std::mutex> lock(mu_);
     cancel_locked();
 }
+
+}  // namespace ducky

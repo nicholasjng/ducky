@@ -19,6 +19,8 @@
 #include "result_internal.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 using nb::literals::operator""_a;
 
 namespace {
@@ -965,3 +967,5 @@ nb::object Result::fetch_chunk() {
     // The Python wrapper owns the allocated Chunk.
     return nb::cast(new Chunk(chunk, schema_, handle_), nb::rv_policy::take_ownership);
 }
+
+}  // namespace ducky

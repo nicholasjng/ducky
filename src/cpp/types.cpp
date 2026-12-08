@@ -7,6 +7,8 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
+namespace ducky {
+
 namespace {
 
 template <typename T>
@@ -205,3 +207,5 @@ nb::list enum_categories(duckdb_logical_type logical, const std::string& name) {
     }
     return out;
 }
+
+}  // namespace ducky

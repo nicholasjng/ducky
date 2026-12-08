@@ -9,6 +9,8 @@
 #include "prepared.hpp"
 #include "result.hpp"
 
+namespace ducky {
+
 // The state of an async query after a tick.
 // The values are C API v1's pending states, which ducky._aio was written against.
 enum class PendingState : int { READY = 0, NOT_READY = 1, ERROR = 2, NO_TASKS = 3 };
@@ -54,3 +56,5 @@ class PendingResult {
     std::unique_ptr<V2Prepared> stmt_;
     std::unique_ptr<Execution> execution_;
 };
+
+}  // namespace ducky

@@ -2,7 +2,9 @@
 
 #include <nanobind/nanobind.h>
 
-namespace nb = nanobind;
+#include "nb.hpp"
+
+namespace ducky {
 
 // Cached pyarrow callables hit on every Arrow-UDF chunk.
 struct PyArrowAPI {
@@ -13,3 +15,5 @@ struct PyArrowAPI {
 
 // Requires the GIL.
 const PyArrowAPI& pyarrow_api();
+
+}  // namespace ducky

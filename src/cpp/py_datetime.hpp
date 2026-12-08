@@ -8,6 +8,8 @@
 
 #include "duckdb.h"
 
+namespace ducky {
+
 // Per-translation-unit Python/DuckDB datetime conversions.
 
 namespace pydt {
@@ -54,3 +56,5 @@ namespace pydt {
 }
 
 }  // namespace pydt
+
+}  // namespace ducky

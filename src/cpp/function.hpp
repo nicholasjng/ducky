@@ -4,7 +4,9 @@
 
 #include <string>
 
-namespace nb = nanobind;
+#include "nb.hpp"
+
+namespace ducky {
 
 class Connection;
 
@@ -15,3 +17,5 @@ void create_scalar_function(Connection& con, const std::string& name, nb::callab
 void create_arrow_scalar_function(Connection& con, const std::string& name, nb::callable fn,
                                   nb::object parameters, const std::string& return_type,
                                   bool record_batch);
+
+}  // namespace ducky

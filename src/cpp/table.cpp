@@ -14,7 +14,7 @@
 #include "gil.hpp"
 #include "py_datetime.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 namespace {
 
@@ -482,3 +482,5 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     check(code);
     handle->state->invalidate_plans();
 }
+
+}  // namespace ducky

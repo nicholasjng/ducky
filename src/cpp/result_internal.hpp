@@ -5,6 +5,8 @@
 #include "duckdb.h"
 #include "result.hpp"
 
+namespace ducky {
+
 // Shared by the files that implement Result.
 
 // 0 unless DuckDB's and Arrow's layouts match, so the bytes copy as they are.
@@ -36,3 +38,5 @@ struct ChunkList {
         return duckdb_data_chunk_get_vector(chunks[i], col);
     }
 };
+
+}  // namespace ducky

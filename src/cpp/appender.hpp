@@ -12,8 +12,9 @@
 
 #include "database.hpp"
 #include "duckdb.h"
+#include "nb.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 class Connection;
 
@@ -62,3 +63,5 @@ class Appender {
     // Appends and flushes release the GIL, so nb::lock_self alone doesn't keep close() out.
     std::mutex mu_;
 };
+
+}  // namespace ducky

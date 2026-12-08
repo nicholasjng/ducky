@@ -7,8 +7,9 @@
 #include <utility>
 
 #include "duckdb.h"
+#include "nb.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 inline std::string duckdb_message(const char* msg) {
     return msg ? std::string(msg) : std::string("unknown DuckDB error");
@@ -38,3 +39,5 @@ bool guard(Body&& body, SetError&& set_error) {
         return false;
     }
 }
+
+}  // namespace ducky
