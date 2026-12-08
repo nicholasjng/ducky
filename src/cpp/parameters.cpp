@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ducky.hpp"
+#include "gil.hpp"
 
 namespace {
 

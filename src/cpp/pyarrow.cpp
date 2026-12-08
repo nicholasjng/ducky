@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "ducky.hpp"
+#include "gil.hpp"
 
 const PyArrowAPI& pyarrow_api() {
     static std::atomic<PyArrowAPI*> cached{nullptr};

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "ducky.hpp"
+#include "gil.hpp"
 
 namespace {
 
