@@ -115,6 +115,24 @@ class V2Prepared {
     std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> parameter_types_;
 };
 
+// Runs `execution` to its result with the GIL released.
+// Resurfaces every 10 ms so a Python signal can interrupt the query.
+// The interrupted query ends as `execution` is destroyed.
+void drive(duckdb_v2_connection_handle con, Execution& execution);
+
+// Runs one statement that returns nothing. Raises DuckDB's message after `prefix`.
+void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
+                   const std::string& prefix);
+
+duckdb_v2_factory_handle connection_factory(duckdb_v2_connection_handle con);
+
+// Binds `parameters` as the types the plan assumed, and starts the execution.
+V2Result execute_prepared(duckdb_v2_connection_handle con, const V2Prepared& stmt,
+                          nb::handle parameters);
+
+// Executes once per item of `seq` and discards the results.
+void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, nb::handle seq);
+
 class PreparedStatement {
    public:
     // `stmt` was prepared from `query` at the database's `plan_generation`.
