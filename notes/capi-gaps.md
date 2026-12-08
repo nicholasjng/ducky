@@ -1,6 +1,6 @@
 # DuckDB API gaps for data loading and wrangling
 
-*Reviewed 2026-12-01 against DuckDB `6cbf0a37`.*
+*Reviewed 2026-12-08 against DuckDB `f8ed17cc`.*
 
 This note tracks additions that would materially improve ducky's data-wrangling
 and ML data-loading workflows. It excludes extension-author APIs whose main use
