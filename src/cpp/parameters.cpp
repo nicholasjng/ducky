@@ -12,6 +12,8 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
+namespace ducky {
+
 namespace {
 
 struct BindTypes {
@@ -404,3 +406,5 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
                      std::to_string(idx) + " (" + nb::cast<std::string>(nb::str(value.type())) +
                      ")");
 }
+
+}  // namespace ducky

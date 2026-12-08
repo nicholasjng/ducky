@@ -11,10 +11,11 @@
 
 #include "database.hpp"
 #include "duckdb.h"
+#include "nb.hpp"
 #include "prepared.hpp"
 #include "result.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 class PendingResult;
 
@@ -141,3 +142,5 @@ class Connection {
     std::string profile_mode_ = "standard";
     int64_t profile_counter_ = 0;
 };
+
+}  // namespace ducky

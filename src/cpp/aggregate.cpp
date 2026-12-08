@@ -14,7 +14,7 @@
 #include "gil.hpp"
 #include "types.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 namespace {
 
@@ -357,3 +357,5 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
     check(code);
     handle->state->invalidate_plans();
 }
+
+}  // namespace ducky

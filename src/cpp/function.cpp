@@ -16,6 +16,8 @@
 #include "pyarrow.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 namespace {
 
 using nb::literals::operator""_a;
@@ -668,3 +670,5 @@ void create_arrow_scalar_function(Connection& con, const std::string& name, nb::
     f.register_on(handle->connection_v2);
     handle->state->invalidate_plans();
 }
+
+}  // namespace ducky

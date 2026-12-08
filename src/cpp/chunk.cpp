@@ -8,6 +8,8 @@
 #include "ducky.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 namespace {
 
 // nanobind cannot describe structured dtypes, so NumPy reinterprets a uint8 view.
@@ -194,3 +196,5 @@ nb::object Chunk::validity(nb::object key, nb::handle owner) {
     return nb::cast(nb::ndarray<nb::numpy, nb::ro>(unpacked_validity_[i].get(), 1, shape, owner,
                                                    nullptr, nb::dtype<uint8_t>()));
 }
+
+}  // namespace ducky
