@@ -114,6 +114,9 @@ nanobind_add_module(
   src/cpp/connection.cpp
   src/cpp/chunk.cpp
   src/cpp/function.cpp
+  src/cpp/batch.cpp
+  src/cpp/pyarrow.cpp
+  src/cpp/types.cpp
   src/cpp/aggregate.cpp
   src/cpp/table.cpp
   src/cpp/arrow_scan.cpp

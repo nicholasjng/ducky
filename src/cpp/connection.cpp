@@ -19,6 +19,7 @@
 #include "arrow_util.hpp"
 #include "ducky.hpp"
 #include "prepared.hpp"
+#include "types.hpp"
 
 namespace {
 

@@ -6,7 +6,7 @@
 #include <cstring>
 
 #include "ducky.hpp"
-#include "function.hpp"
+#include "types.hpp"
 
 namespace {
 
