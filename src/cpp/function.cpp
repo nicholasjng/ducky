@@ -161,6 +161,69 @@ bool collect_valid_rows(const std::vector<duckdb_v2_vector_view>& args, idx_t n,
     return keep.size() != n;
 }
 
+// Copies what the callable returned into `output`.
+// `keep` holds the rows the callable saw when rows with a NULL input were left out: its `m`
+// values then go to those rows of the chunk's `n`.
+void store_udf_result(const UDFContext* ctx, const nb::object& result,
+                      duckdb_v2_vector_handle output, uint64_t*& out_validity,
+                      const std::vector<idx_t>& keep, bool compact, idx_t m, idx_t n) {
+    V2Error e;
+    // Returned: an ndarray, or (values, mask) with a 1-D uint8/bool mask (1=valid, 0=null).
+    nb::object values_obj = result;
+    nb::object mask_obj;
+    if (nb::isinstance<nb::tuple>(result)) {
+        nb::tuple t = nb::cast<nb::tuple>(result);
+        if (nb::len(t) != 2) {
+            throw DuckyError("ducky: UDF tuple return must be (values, mask)");
+        }
+        values_obj = t[0];
+        mask_obj = t[1];
+    }
+
+    // nb::c_contig is load-bearing: the memcpy below reads straight off arr.data().
+    // A strided return (a slice such as `big[::2]`) would otherwise be copied out wrong.
+    // nanobind materializes a contiguous copy when needed.
+    auto arr = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(values_obj);
+    if (arr.ndim() != 1 || arr.shape(0) != m) {
+        throw DuckyError("ducky: UDF returned an array of shape != (" + std::to_string(m) + ",)");
+    }
+    nb::dlpack::dtype want = ctx->return_type->dtype();
+    nb::dlpack::dtype got = arr.dtype();
+    if (got.code != want.code || got.bits != want.bits || got.lanes != want.lanes) {
+        throw DuckyError("ducky: UDF returned an array of the wrong dtype for " +
+                         std::string(ctx->return_type->name));
+    }
+    void* out_ptr = nullptr;
+    e.check(duckdb_v2_vector_get_data_mutable(output, &out_ptr, e.out()));
+    char* out_data = static_cast<char*>(out_ptr);
+    size_t width = ctx->return_type->size;
+    if (compact) {
+        for (idx_t j = 0; j < m; ++j) {
+            std::memcpy(out_data + keep[j] * width,
+                        static_cast<const char*>(arr.data()) + j * width, width);
+        }
+    } else {
+        std::memcpy(out_data, arr.data(), n * width);
+    }
+
+    if (mask_obj) {
+        auto mask = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(mask_obj);
+        if (mask.ndim() != 1 || mask.shape(0) != m) {
+            throw DuckyError("ducky: UDF mask shape != (" + std::to_string(m) + ",)");
+        }
+        nb::dlpack::dtype mdt = mask.dtype();
+        // uint8 and bool are both 8-bit unsigned in DLPack (code=1, bits=8).
+        if (mdt.bits != 8 || (mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
+                              mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))) {
+            throw DuckyError("ducky: UDF mask must be uint8 or bool");
+        }
+        const uint8_t* valid = static_cast<const uint8_t*>(mask.data());
+        for (idx_t j = 0; j < m; ++j) {
+            if (!valid[j]) set_row_null(output, out_validity, compact ? keep[j] : j);
+        }
+    }
+}
+
 void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
                     duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
@@ -248,61 +311,7 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
             result = state ? ctx->callable(state, kwargs) : ctx->callable(kwargs);
         }
 
-        // Returned: an ndarray, or (values, mask) with a 1-D uint8/bool mask (1=valid, 0=null).
-        nb::object values_obj = result;
-        nb::object mask_obj;
-        if (nb::isinstance<nb::tuple>(result)) {
-            nb::tuple t = nb::cast<nb::tuple>(result);
-            if (nb::len(t) != 2) {
-                throw DuckyError("ducky: UDF tuple return must be (values, mask)");
-            }
-            values_obj = t[0];
-            mask_obj = t[1];
-        }
-
-        // nb::c_contig is load-bearing: the memcpy below reads straight off arr.data().
-        // A strided return (a slice such as `big[::2]`) would otherwise be copied out wrong.
-        // nanobind materializes a contiguous copy when needed.
-        auto arr = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(values_obj);
-        if (arr.ndim() != 1 || arr.shape(0) != m) {
-            throw DuckyError("ducky: UDF returned an array of shape != (" + std::to_string(m) +
-                             ",)");
-        }
-        nb::dlpack::dtype want = ctx->return_type->dtype();
-        nb::dlpack::dtype got = arr.dtype();
-        if (got.code != want.code || got.bits != want.bits || got.lanes != want.lanes) {
-            throw DuckyError("ducky: UDF returned an array of the wrong dtype for " +
-                             std::string(ctx->return_type->name));
-        }
-        void* out_ptr = nullptr;
-        e.check(duckdb_v2_vector_get_data_mutable(output, &out_ptr, e.out()));
-        char* out_data = static_cast<char*>(out_ptr);
-        size_t width = ctx->return_type->size;
-        if (compact) {
-            for (idx_t j = 0; j < m; ++j) {
-                std::memcpy(out_data + keep[j] * width,
-                            static_cast<const char*>(arr.data()) + j * width, width);
-            }
-        } else {
-            std::memcpy(out_data, arr.data(), n * width);
-        }
-
-        if (mask_obj) {
-            auto mask = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(mask_obj);
-            if (mask.ndim() != 1 || mask.shape(0) != m) {
-                throw DuckyError("ducky: UDF mask shape != (" + std::to_string(m) + ",)");
-            }
-            nb::dlpack::dtype mdt = mask.dtype();
-            // uint8 and bool are both 8-bit unsigned in DLPack (code=1, bits=8).
-            if (mdt.bits != 8 || (mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
-                                  mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))) {
-                throw DuckyError("ducky: UDF mask must be uint8 or bool");
-            }
-            const uint8_t* valid = static_cast<const uint8_t*>(mask.data());
-            for (idx_t j = 0; j < m; ++j) {
-                if (!valid[j]) set_row_null(output, out_validity, compact ? keep[j] : j);
-            }
-        }
+        store_udf_result(ctx, result, output, out_validity, keep, compact, m, n);
     });
 }
 
