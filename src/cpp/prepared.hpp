@@ -16,81 +16,8 @@
 
 namespace ducky {
 
-// Unknown values fall back to "UNKNOWN".
-inline const char* statement_type_name(DUCKDB_V2_STATEMENT_TYPE type) {
-    switch (type) {
-        case DUCKDB_V2_STATEMENT_TYPE_SELECT:
-            return "SELECT";
-        case DUCKDB_V2_STATEMENT_TYPE_INSERT:
-            return "INSERT";
-        case DUCKDB_V2_STATEMENT_TYPE_UPDATE:
-            return "UPDATE";
-        case DUCKDB_V2_STATEMENT_TYPE_CREATE:
-            return "CREATE";
-        case DUCKDB_V2_STATEMENT_TYPE_DELETE:
-            return "DELETE";
-        case DUCKDB_V2_STATEMENT_TYPE_PREPARE:
-            return "PREPARE";
-        case DUCKDB_V2_STATEMENT_TYPE_EXECUTE:
-            return "EXECUTE";
-        case DUCKDB_V2_STATEMENT_TYPE_ALTER:
-            return "ALTER";
-        case DUCKDB_V2_STATEMENT_TYPE_TRANSACTION:
-            return "TRANSACTION";
-        case DUCKDB_V2_STATEMENT_TYPE_COPY:
-            return "COPY";
-        case DUCKDB_V2_STATEMENT_TYPE_ANALYZE:
-            return "ANALYZE";
-        case DUCKDB_V2_STATEMENT_TYPE_VARIABLE_SET:
-            return "VARIABLE_SET";
-        case DUCKDB_V2_STATEMENT_TYPE_CREATE_FUNC:
-            return "CREATE_FUNC";
-        case DUCKDB_V2_STATEMENT_TYPE_EXPLAIN:
-            return "EXPLAIN";
-        case DUCKDB_V2_STATEMENT_TYPE_DROP:
-            return "DROP";
-        case DUCKDB_V2_STATEMENT_TYPE_EXPORT:
-            return "EXPORT";
-        case DUCKDB_V2_STATEMENT_TYPE_PRAGMA:
-            return "PRAGMA";
-        case DUCKDB_V2_STATEMENT_TYPE_VACUUM:
-            return "VACUUM";
-        case DUCKDB_V2_STATEMENT_TYPE_CALL:
-            return "CALL";
-        case DUCKDB_V2_STATEMENT_TYPE_SET:
-            return "SET";
-        case DUCKDB_V2_STATEMENT_TYPE_LOAD:
-            return "LOAD";
-        case DUCKDB_V2_STATEMENT_TYPE_RELATION:
-            return "RELATION";
-        case DUCKDB_V2_STATEMENT_TYPE_EXTENSION:
-            return "EXTENSION";
-        case DUCKDB_V2_STATEMENT_TYPE_LOGICAL_PLAN:
-            return "LOGICAL_PLAN";
-        case DUCKDB_V2_STATEMENT_TYPE_ATTACH:
-            return "ATTACH";
-        case DUCKDB_V2_STATEMENT_TYPE_DETACH:
-            return "DETACH";
-        case DUCKDB_V2_STATEMENT_TYPE_MULTI:
-            return "MULTI";
-        case DUCKDB_V2_STATEMENT_TYPE_COPY_DATABASE:
-            return "COPY_DATABASE";
-        case DUCKDB_V2_STATEMENT_TYPE_UPDATE_EXTENSIONS:
-            return "UPDATE_EXTENSIONS";
-        case DUCKDB_V2_STATEMENT_TYPE_MERGE_INTO:
-            return "MERGE_INTO";
-        case DUCKDB_V2_STATEMENT_TYPE_CONNECT:
-            return "CONNECT";
-        case DUCKDB_V2_STATEMENT_TYPE_DISCONNECT:
-            return "DISCONNECT";
-        case DUCKDB_V2_STATEMENT_TYPE_EXTERNAL_RESOURCE:
-            return "EXTERNAL_RESOURCE";
-        case DUCKDB_V2_STATEMENT_TYPE_PASSTHROUGH:
-            return "PASSTHROUGH";
-        default:
-            return "UNKNOWN";
-    }
-}
+// "UNKNOWN" for a type this build does not name.
+const char* statement_type_name(DUCKDB_V2_STATEMENT_TYPE type);
 
 // Keeps the parameter types its plan assumed, so executions can bind those types and reuse it.
 class V2Prepared {
