@@ -1,21 +1,10 @@
 #pragma once
 
-#include <duckdb.h>
-
 #include <memory>
-#include <string>
 #include <vector>
 
 #include "arrow_abi.h"
-
-// Always destroys the error_data, so callers cannot leak it on either path.
-inline bool drain_arrow_error(duckdb_error_data err, std::string& out) {
-    if (!err) return false;
-    bool has = duckdb_error_data_has_error(err);
-    if (has) out = duckdb_error_data_message(err);
-    duckdb_destroy_error_data(&err);
-    return has;
-}
+#include "duckdb.h"
 
 // Releases owned Arrow C structs on scope exit, including on exceptions.
 struct SchemaRelease {
@@ -38,14 +27,6 @@ struct ArrowPair {
     ~ArrowPair() {
         if (schema.release) schema.release(&schema);
         if (array.release) array.release(&array);
-    }
-};
-
-// Filled through `&guard.schema` as an out-parameter.
-struct ConvertedSchemaRelease {
-    duckdb_arrow_converted_schema schema = nullptr;
-    ~ConvertedSchemaRelease() {
-        if (schema) duckdb_destroy_arrow_converted_schema(&schema);
     }
 };
 

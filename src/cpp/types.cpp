@@ -169,9 +169,9 @@ const TypeSpec* typespec_for(duckdb_type type) {
     return nullptr;
 }
 
-bool array_layout(duckdb_logical_type logical, ArrayLayout& out) {
-    if (duckdb_get_type_id(logical) != DUCKDB_TYPE_ARRAY) return false;
-    out = ArrayLayout();
+std::optional<ArrayLayout> array_layout(duckdb_logical_type logical) {
+    if (duckdb_get_type_id(logical) != DUCKDB_TYPE_ARRAY) return std::nullopt;
+    ArrayLayout out;
     duckdb_logical_type current = logical;
     bool owned = false;  // `logical` belongs to the caller
     while (duckdb_get_type_id(current) == DUCKDB_TYPE_ARRAY) {
@@ -185,7 +185,8 @@ bool array_layout(duckdb_logical_type logical, ArrayLayout& out) {
     }
     out.leaf = typespec_for(duckdb_get_type_id(current));
     duckdb_destroy_logical_type(&current);
-    return out.leaf != nullptr;
+    if (!out.leaf) return std::nullopt;
+    return out;
 }
 
 nb::list enum_categories(duckdb_logical_type logical, const std::string& name) {

@@ -198,7 +198,7 @@ int stream_get_next(ArrowArrayStream* stream, ArrowArray* out) {
     auto* state = static_cast<ArrowStreamState*>(stream->private_data);
     out->release = nullptr;  // Arrow signals end-of-stream with a released array.
     // Nothing below touches Python objects, so workers running Python callbacks can take the GIL.
-    release_gil_if_held release;
+    ScopedGilRelease release;
     try {
         std::unique_lock<std::mutex> lock = state->result->lock_cursor();
         if (state->fast) {

@@ -1,11 +1,12 @@
 #pragma once
 
-#include <duckdb.h>
 #include <nanobind/nanobind.h>
 
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include "duckdb.h"
 
 namespace nb = nanobind;
 

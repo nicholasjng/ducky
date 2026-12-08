@@ -757,7 +757,7 @@ duckdb_data_chunk Result::next_query_chunk_locked() {
         DUCKDB_V2_ERROR code;
         {
             // A fetch runs the query, whose workers need the GIL for Python UDFs and Arrow scans.
-            release_gil_if_held release;
+            ScopedGilRelease release;
             code = duckdb_v2_result_fetch_chunk(stream_.get(), &chunk, err.out());
         }
         if (code != DUCKDB_V2_ERROR_NONE) {
