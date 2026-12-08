@@ -465,12 +465,12 @@ size_t fast_arrow_width(duckdb_type t) {
 // Callbacks run on any thread, with or without the GIL, so they touch the Result only under
 // its cursor lock.
 struct ArrowStreamState {
-    nb::object owner;                          // keeps the Result alive
-    Result* result;                            // borrowed from owner
-    duckdb_v2_arrow_exporter_handle exporter;  // owned by the stream, destroyed on release
-    bool fast;                                 // all columns eligible -> one hand-built batch
-    bool done;                                 // fast path emits exactly one combined batch
-    std::vector<size_t> widths;                // per-column element width (fast path only)
+    nb::object owner;            // keeps the Result alive
+    Result* result;              // borrowed from owner
+    V2ArrowExporter exporter;    // owned by the stream, destroyed on release
+    bool fast;                   // all columns eligible -> one hand-built batch
+    bool done;                   // fast path emits exactly one combined batch
+    std::vector<size_t> widths;  // per-column element width (fast path only)
     std::string last_error;
 };
 
@@ -589,7 +589,8 @@ void finish_fast_batch(std::unique_ptr<FastBatch> b, ArrowArray* out, idx_t tota
 int stream_get_schema(ArrowArrayStream* stream, ArrowSchema* out) {
     auto* state = (ArrowStreamState*)stream->private_data;
     V2Error err;
-    DUCKDB_V2_ERROR code = duckdb_v2_arrow_exporter_get_schema(state->exporter, out, err.out());
+    DUCKDB_V2_ERROR code =
+        duckdb_v2_arrow_exporter_get_schema(state->exporter.get(), out, err.out());
     return consume_error(state, code, err) ? EIO : 0;
 }
 
@@ -687,9 +688,9 @@ int stream_get_next(ArrowArrayStream* stream, ArrowArray* out) {
         duckdb_v2_data_chunk_handle input = duckdb_data_chunk_get_v2(chunk.chunk);
         V2Error err;
         DUCKDB_V2_ERROR code = duckdb_v2_arrow_exporter_append(
-            state->exporter, &input, /*consume=*/false, /*flush=*/false, err.out());
+            state->exporter.get(), &input, /*consume=*/false, /*flush=*/false, err.out());
         if (code == DUCKDB_V2_ERROR_NONE) {
-            code = duckdb_v2_arrow_exporter_next_array(state->exporter, out, err.out());
+            code = duckdb_v2_arrow_exporter_next_array(state->exporter.get(), out, err.out());
         }
         return consume_error(state, code, err) ? EIO : 0;
     } catch (const std::exception& e) {
@@ -707,7 +708,7 @@ const char* stream_get_last_error(ArrowArrayStream* stream) {
 void stream_release(ArrowArrayStream* stream) {
     auto* state = (ArrowStreamState*)stream->private_data;
     if (state) {
-        duckdb_v2_arrow_exporter_destroy(&state->exporter);
+        state->exporter.reset();
         nb::gil_scoped_acquire gil;  // drop the owner reference under the GIL
         delete state;
     }
@@ -785,49 +786,30 @@ CellDecoder::CellDecoder(duckdb_logical_type logical) : type(duckdb_get_type_id(
     }
 }
 
-void destroy_v2_result(duckdb_v2_result_handle& result) {
-    if (!result) return;
-    release_gil_if_held release;
-    duckdb_v2_result_destroy(&result);
-}
-
-TakenRows::TakenRows(duckdb_v2_column_data_collection_handle collection,
-                     std::vector<duckdb_logical_type>& types)
-    : collection_(collection) {
+TakenRows::TakenRows(V2Collection collection, std::vector<duckdb_logical_type>& types)
+    : collection_(std::move(collection)) {
     V2Error err;
-    DUCKDB_V2_ERROR code =
-        duckdb_v2_column_data_collection_row_count(collection_, &remaining_, err.out());
-    if (code == DUCKDB_V2_ERROR_NONE) {
-        code = duckdb_v2_column_data_collection_shared_scan_state_create(collection_, &shared_,
-                                                                         err.out());
-    }
-    if (code == DUCKDB_V2_ERROR_NONE) {
-        code = duckdb_v2_column_data_collection_worker_scan_state_create(collection_, &worker_,
-                                                                         err.out());
-    }
-    if (code != DUCKDB_V2_ERROR_NONE) {
-        duckdb_v2_column_data_collection_worker_scan_state_destroy(&worker_);
-        duckdb_v2_column_data_collection_shared_scan_state_destroy(&shared_);
-        duckdb_v2_column_data_collection_destroy(&collection_);
-        err.check(code, "ducky: ");
-    }
+    const std::string failed = "ducky: ";
+    err.check(duckdb_v2_column_data_collection_row_count(collection_.get(), &remaining_, err.out()),
+              failed);
+    err.check(duckdb_v2_column_data_collection_shared_scan_state_create(collection_.get(),
+                                                                        shared_.out(), err.out()),
+              failed);
+    err.check(duckdb_v2_column_data_collection_worker_scan_state_create(collection_.get(),
+                                                                        worker_.out(), err.out()),
+              failed);
     scratch_ = duckdb_create_data_chunk(types.data(), (idx_t)types.size());
 }
 
-TakenRows::~TakenRows() {
-    duckdb_destroy_data_chunk(&scratch_);
-    duckdb_v2_column_data_collection_worker_scan_state_destroy(&worker_);
-    duckdb_v2_column_data_collection_shared_scan_state_destroy(&shared_);
-    duckdb_v2_column_data_collection_destroy(&collection_);
-}
+TakenRows::~TakenRows() { duckdb_destroy_data_chunk(&scratch_); }
 
 duckdb_data_chunk TakenRows::scan() {
     while (remaining_ > 0) {
         bool produced = false;
         V2Error err;
-        err.check(duckdb_v2_column_data_collection_scan(collection_, shared_, worker_,
-                                                        duckdb_data_chunk_get_v2(scratch_),
-                                                        &produced, err.out()),
+        err.check(duckdb_v2_column_data_collection_scan(
+                      collection_.get(), shared_.get(), worker_.get(),
+                      duckdb_data_chunk_get_v2(scratch_), &produced, err.out()),
                   "ducky: ");
         if (!produced) break;
         idx_t size = duckdb_data_chunk_get_size(scratch_);
@@ -847,37 +829,39 @@ duckdb_data_chunk TakenRows::scan() {
     return nullptr;
 }
 
-Execution::Execution(duckdb_v2_result_handle result, bool streaming) : result_(result) {
+Execution::Execution(V2Result result, bool streaming) : result_(std::move(result)) {
     // A statement without rows runs to its end anyway, since its count and schema need it.
     // So does one that expands into several, whose result type is not known yet.
     DUCKDB_V2_RESULT_TYPE type;
-    settled_ = streaming &&
-               duckdb_v2_result_get_result_type(result, &type, nullptr) == DUCKDB_V2_ERROR_NONE &&
-               type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT;
+    settled_ =
+        streaming &&
+        duckdb_v2_result_get_result_type(result_.get(), &type, nullptr) == DUCKDB_V2_ERROR_NONE &&
+        type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT;
     // Its workers then run without waiting for each chunk to be taken.
     // Were it to fail, the result would stream, which reads the same rows.
-    retained_ = !streaming && duckdb_v2_result_retain(result, nullptr) == DUCKDB_V2_ERROR_NONE;
+    retained_ =
+        !streaming && duckdb_v2_result_retain(result_.get(), nullptr) == DUCKDB_V2_ERROR_NONE;
 }
 
+// The rows go before the result they were taken from.
 Execution::~Execution() {
     for (duckdb_data_chunk& chunk : chunks_) duckdb_destroy_data_chunk(&chunk);
-    duckdb_v2_column_data_collection_destroy(&rows_);
-    destroy_v2_result(result_);
 }
 
 bool Execution::take_rows() {
     // Statements without rows keep stepping: their count is a chunk's row.
     DUCKDB_V2_RESULT_TYPE type;
-    if (duckdb_v2_result_get_result_type(result_, &type, nullptr) != DUCKDB_V2_ERROR_NONE ||
+    if (duckdb_v2_result_get_result_type(result_.get(), &type, nullptr) != DUCKDB_V2_ERROR_NONE ||
         type != DUCKDB_V2_RESULT_TYPE_QUERY_RESULT) {
         return false;
     }
     // Without the rows, it steps on, which fails as the query did, if it did.
-    if (duckdb_v2_result_take_collection(result_, &rows_, nullptr) != DUCKDB_V2_ERROR_NONE) {
+    if (duckdb_v2_result_take_collection(result_.get(), rows_.out(), nullptr) !=
+        DUCKDB_V2_ERROR_NONE) {
         retained_ = false;
         return false;
     }
-    return rows_ != nullptr;
+    return static_cast<bool>(rows_);
 }
 
 bool Execution::run(std::chrono::steady_clock::time_point deadline) {
@@ -885,7 +869,7 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline) {
     while (!settled_) {
         duckdb_v2_data_chunk_handle chunk = nullptr;
         DUCKDB_V2_RESULT_STEP_STATUS status;
-        err.check(duckdb_v2_result_step(result_, &chunk, &status, err.out()));
+        err.check(duckdb_v2_result_step(result_.get(), &chunk, &status, err.out()));
         switch (status) {
             case DUCKDB_V2_RESULT_STEP_STATUS_CHUNK:
                 chunks_.push_back(duckdb_v2_data_chunk_get_v1(chunk));
@@ -903,7 +887,7 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline) {
                 }
                 if (std::chrono::steady_clock::now() >= deadline) return false;
                 // Bounded, and woken when a task completes.
-                duckdb_v2_result_wait(result_, nullptr);
+                duckdb_v2_result_wait(result_.get(), nullptr);
                 continue;
         }
         if (std::chrono::steady_clock::now() >= deadline) break;
@@ -921,14 +905,14 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
     V2Error err;
     DUCKDB_V2_ERROR code = DUCKDB_V2_ERROR_NONE;
     for (idx_t c = 0; c < column_count_ && code == DUCKDB_V2_ERROR_NONE; ++c) {
-        code = duckdb_v2_schema_get_field(schema_v2_, c, &field_names[c], &field_lengths[c],
+        code = duckdb_v2_schema_get_field(schema_v2_.get(), c, &field_names[c], &field_lengths[c],
                                           &field_types[c], err.out());
     }
-    duckdb_v2_arrow_exporter_handle exporter = nullptr;
+    V2ArrowExporter exporter;
     if (code == DUCKDB_V2_ERROR_NONE) {
         code = duckdb_v2_connection_create_arrow_exporter(
             handle_->connection_v2, field_types.data(), field_names.data(), field_lengths.data(),
-            column_count_, /*batch_size=*/0, &exporter, err.out());
+            column_count_, /*batch_size=*/0, exporter.out(), err.out());
     }
     err.check(code, "ducky: Arrow export failed: ");
 
@@ -941,14 +925,11 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
     }
 
     auto* stream = (ArrowArrayStream*)calloc(1, sizeof(ArrowArrayStream));
-    if (!stream) {
-        duckdb_v2_arrow_exporter_destroy(&exporter);
-        throw std::bad_alloc();
-    }
+    if (!stream) throw std::bad_alloc();
     auto* state = new ArrowStreamState{};
     state->owner = self;
     state->result = this;
-    state->exporter = exporter;
+    state->exporter = std::move(exporter);
     state->fast = fast;
     state->done = false;
     state->widths = std::move(widths);
@@ -971,16 +952,17 @@ Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
     : handle_(std::move(handle)) {
     // PyDateTimeAPI is static per translation unit, and the *_to_py helpers use it unchecked.
     if (!PyDateTimeAPI) PyDateTime_IMPORT;
-    duckdb_v2_result_handle result = execution.result_;
+    duckdb_v2_result_handle result = execution.result_.get();
 
     // A settled result knows its schema, even one that expanded into several statements.
     V2Error err;
-    duckdb_v2_schema_handle schema_handle = nullptr;
-    err.check(duckdb_v2_result_get_schema(result, &schema_handle, err.out()));
+    err.check(duckdb_v2_result_get_schema(result, schema_v2_.out(), err.out()));
+    duckdb_v2_schema_handle schema_handle = schema_v2_.get();
     DUCKDB_V2_RESULT_TYPE result_type = DUCKDB_V2_RESULT_TYPE_QUERY_RESULT;
     DUCKDB_V2_ERROR code = duckdb_v2_result_get_result_type(result, &result_type, err.out());
-    if (code == DUCKDB_V2_ERROR_NONE)
+    if (code == DUCKDB_V2_ERROR_NONE) {
         code = duckdb_v2_schema_get_count(schema_handle, &column_count_, err.out());
+    }
     auto schema = std::make_shared<ChunkSchema>();
     schema->names.reserve(column_count_);
     schema->name_to_idx.reserve(column_count_);
@@ -998,23 +980,21 @@ Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
         column_types_.push_back(logical);
         types_.push_back(duckdb_get_type_id(logical));
     }
+    // A throwing constructor runs no destructor, and the v1 types have no owner of their own.
     if (code != DUCKDB_V2_ERROR_NONE) {
-        duckdb_v2_schema_destroy(&schema_handle);
         for (duckdb_logical_type& logical : column_types_) duckdb_destroy_logical_type(&logical);
         err.check(code);
     }
-    schema_v2_ = schema_handle;
     schema_ = std::move(schema);
 
     // A running streaming query keeps its rows with the Result.
     if (execution.rows_) {
-        duckdb_v2_column_data_collection_handle rows = std::exchange(execution.rows_, nullptr);
         try {
-            taken_ = std::make_unique<TakenRows>(rows, column_types_);
+            taken_ = std::make_unique<TakenRows>(std::move(execution.rows_), column_types_);
         } catch (...) {
-            for (duckdb_logical_type& logical : column_types_)
+            for (duckdb_logical_type& logical : column_types_) {
                 duckdb_destroy_logical_type(&logical);
-            duckdb_v2_schema_destroy(&schema_v2_);
+            }
             throw;
         }
     }
@@ -1022,10 +1002,9 @@ Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
     execution.chunks_.clear();
     for (duckdb_data_chunk chunk : buffered_) buffered_rows_ += duckdb_data_chunk_get_size(chunk);
     if (execution.finished_) {
-        destroy_v2_result(execution.result_);
+        execution.result_.reset();
     } else {
-        stream_ = execution.result_;
-        execution.result_ = nullptr;
+        stream_ = std::move(execution.result_);
     }
 
     // The count is the first row of the single BIGINT column.
@@ -1042,8 +1021,10 @@ Result::~Result() {
     for (duckdb_logical_type& logical : column_types_) {
         if (logical) duckdb_destroy_logical_type(&logical);
     }
-    duckdb_v2_schema_destroy(&schema_v2_);
-    destroy_v2_result(stream_);
+    // What came from the database goes before handle_, which may be its last owner.
+    taken_.reset();
+    schema_v2_.reset();
+    stream_.reset();
 }
 
 void Result::release_chunk() {
@@ -1058,7 +1039,7 @@ std::unique_lock<std::mutex> Result::lock_cursor() { return lock_releasing_gil(m
 
 void Result::end_stream(std::string error) {
     error_ = std::move(error);
-    destroy_v2_result(stream_);
+    stream_.reset();
 }
 
 duckdb_data_chunk Result::next_query_chunk_locked() {
@@ -1086,7 +1067,7 @@ duckdb_data_chunk Result::next_query_chunk_locked() {
         {
             // A fetch runs the query, whose workers need the GIL for Python UDFs and Arrow scans.
             release_gil_if_held release;
-            code = duckdb_v2_result_fetch_chunk(stream_, &chunk, err.out());
+            code = duckdb_v2_result_fetch_chunk(stream_.get(), &chunk, err.out());
         }
         if (code != DUCKDB_V2_ERROR_NONE) {
             end_stream(code == DUCKDB_V2_ERROR_RUNTIME_INTERRUPT ? kInterrupted : err.text());

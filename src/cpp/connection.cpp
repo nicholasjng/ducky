@@ -127,10 +127,10 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
 duckdb_v2_logical_type_handle sqlnull_type(duckdb_v2_factory_handle factory) {
     static std::atomic<duckdb_v2_logical_type_handle> cached{nullptr};
     if (duckdb_v2_logical_type_handle type = cached.load()) return type;
-    duckdb_v2_logical_type_handle built = v2_parse_type(factory, "NULL");
+    V2LogicalType built = v2_parse_type(factory, "NULL");
     duckdb_v2_logical_type_handle expected = nullptr;
-    if (cached.compare_exchange_strong(expected, built)) return built;
-    duckdb_v2_logical_type_destroy(&built);  // another thread's won
+    // Another thread's may have won, and then ours goes.
+    if (cached.compare_exchange_strong(expected, built.get())) return built.release();
     return expected;
 }
 
@@ -140,12 +140,6 @@ class V2Parameters {
     // With `planned`, ints and floats convert to the types its plan assumed, so the plan is reused.
     V2Parameters(duckdb_v2_factory_handle factory, nb::handle parameters,
                  const V2Prepared* planned = nullptr);
-    ~V2Parameters() {
-        for (duckdb_v2_value_handle& value : values_) duckdb_v2_value_destroy(&value);
-    }
-
-    V2Parameters(const V2Parameters&) = delete;
-    V2Parameters& operator=(const V2Parameters&) = delete;
 
     // NULL when binding positionally.
     const char** names() { return names_.empty() ? nullptr : name_ptrs_.data(); }
@@ -156,7 +150,7 @@ class V2Parameters {
    private:
     // `idx` is 1-based.
     // Ints and floats take the type `planned` names when they fit it, else BIGINT and DOUBLE.
-    duckdb_v2_value_handle convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
+    V2Value convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
     DUCKDB_V2_ERROR convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID planned,
                                 duckdb_v2_value_handle* out, duckdb_v2_error_info_handle* err);
 
@@ -164,7 +158,7 @@ class V2Parameters {
     std::vector<std::string> names_;
     std::vector<const char*> name_ptrs_;
     std::vector<idx_t> name_lengths_;
-    std::vector<duckdb_v2_value_handle> values_;
+    V2Values values_;
 };
 
 V2Parameters::V2Parameters(duckdb_v2_factory_handle factory, nb::handle parameters,
@@ -174,30 +168,24 @@ V2Parameters::V2Parameters(duckdb_v2_factory_handle factory, nb::handle paramete
     auto planned_type = [&](const std::string& key) {
         return planned ? planned->planned_type(key) : DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
     };
-    // A throwing constructor runs no destructor.
-    try {
-        idx_t idx = 0;
-        if (nb::isinstance<nb::dict>(parameters)) {
-            for (auto [k, v] : nb::borrow<nb::dict>(parameters)) {
-                names_.push_back(nb::cast<std::string>(k));
-                if (planned && planned->parameter_index(names_.back()) < 0) {
-                    throw DuckyError("ducky: unknown named parameter '" + names_.back() + "'");
-                }
-                values_.push_back(convert(v, ++idx, planned_type(names_.back())));
+    idx_t idx = 0;
+    if (nb::isinstance<nb::dict>(parameters)) {
+        for (auto [k, v] : nb::borrow<nb::dict>(parameters)) {
+            names_.push_back(nb::cast<std::string>(k));
+            if (planned && planned->parameter_index(names_.back()) < 0) {
+                throw DuckyError("ducky: unknown named parameter '" + names_.back() + "'");
             }
-            for (const std::string& name : names_) {
-                name_ptrs_.push_back(name.data());
-                name_lengths_.push_back(name.size());
-            }
-        } else {
-            for (nb::handle v : parameters) {
-                ++idx;
-                values_.push_back(convert(v, idx, planned_type(std::to_string(idx))));
-            }
+            values_.push_back(convert(v, ++idx, planned_type(names_.back())));
         }
-    } catch (...) {
-        for (duckdb_v2_value_handle& value : values_) duckdb_v2_value_destroy(&value);
-        throw;
+        for (const std::string& name : names_) {
+            name_ptrs_.push_back(name.data());
+            name_lengths_.push_back(name.size());
+        }
+    } else {
+        for (nb::handle v : parameters) {
+            ++idx;
+            values_.push_back(convert(v, idx, planned_type(std::to_string(idx))));
+        }
     }
 }
 
@@ -250,28 +238,27 @@ DUCKDB_V2_ERROR V2Parameters::convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID p
     return duckdb_v2_value_create_bigint(factory_, v, out, err);
 }
 
-duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
-                                             DUCKDB_V2_LOGICAL_TYPE_ID planned) {
+V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned) {
     const BindTypes& T = bind_types();
+    // Every branch below creates the value in `out` and returns it through `made`.
     duckdb_v2_value_handle out = nullptr;
     V2Error err;
     auto made = [&](DUCKDB_V2_ERROR code) {
+        V2Value value(out);
         err.check(code, "ducky: failed to bind parameter " + std::to_string(idx) + ": ");
-        return out;
+        return value;
     };
 
     if (value.is_none()) {
         // A NULL of the type the plan assumed lets the plan be reused, as for ints and floats.
         // An untyped NULL makes DuckDB bind the statement again, which doubles a small INSERT.
         // Types that need parameters (DECIMAL, LIST) have no type by id, so they stay untyped.
-        duckdb_v2_logical_type_handle typed = nullptr;
+        V2LogicalType typed;
         if (planned != DUCKDB_V2_LOGICAL_TYPE_ID_INVALID &&
             duckdb_v2_factory_create_type_from_id(factory_, planned, nullptr, nullptr, nullptr, 0,
-                                                  &typed, nullptr) == DUCKDB_V2_ERROR_NONE &&
+                                                  typed.out(), nullptr) == DUCKDB_V2_ERROR_NONE &&
             typed) {
-            DUCKDB_V2_ERROR code = duckdb_v2_value_create_null(factory_, typed, &out, err.out());
-            duckdb_v2_logical_type_destroy(&typed);
-            return made(code);
+            return made(duckdb_v2_value_create_null(factory_, typed.get(), &out, err.out()));
         }
         // Untyped, as duckdb_bind_null binds it, since no type id creates SQLNULL.
         return made(duckdb_v2_value_create_null(factory_, sqlnull_type(factory_), &out, err.out()));
@@ -382,13 +369,7 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
     }
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
         // DuckDB picks the elements' common type, as it does for a SQL list literal.
-        std::vector<duckdb_v2_value_handle> children;
-        struct Destroy {
-            std::vector<duckdb_v2_value_handle>& values;
-            ~Destroy() {
-                for (duckdb_v2_value_handle& v : values) duckdb_v2_value_destroy(&v);
-            }
-        } destroy{children};
+        V2Values children;
         for (nb::handle item : value) {
             children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
         }
@@ -401,13 +382,7 @@ duckdb_v2_value_handle V2Parameters::convert(nb::handle value, idx_t idx,
     }
     if (nb::isinstance<nb::dict>(value)) {
         std::vector<std::string> names;
-        std::vector<duckdb_v2_value_handle> children;
-        struct Destroy {
-            std::vector<duckdb_v2_value_handle>& values;
-            ~Destroy() {
-                for (duckdb_v2_value_handle& v : values) duckdb_v2_value_destroy(&v);
-            }
-        } destroy{children};
+        V2Values children;
         for (auto [key, item] : nb::borrow<nb::dict>(value)) {
             if (!nb::isinstance<nb::str>(key)) {
                 throw DuckyError(
@@ -461,15 +436,13 @@ void arrow_stream_capsule_destructor(PyObject* capsule) {
 // The result stays open to report the schema, and the handle keeps its connection alive.
 struct CollectedArrow {
     std::shared_ptr<DuckDBHandle> handle;
-    duckdb_v2_arrow_result_handle result = nullptr;
+    V2ArrowResult result;
     std::vector<ArrowArray> arrays;
     size_t next = 0;
     std::string error;
 
-    ~CollectedArrow() {
-        release_arrays(arrays, next);
-        duckdb_v2_arrow_result_destroy(&result);
-    }
+    // The arrays go before the result they came from.
+    ~CollectedArrow() { release_arrays(arrays, next); }
 
     static void release_arrays(std::vector<ArrowArray>& arrays, size_t from = 0) {
         for (size_t i = from; i < arrays.size(); i++) {
@@ -483,7 +456,7 @@ struct CollectedArrow {
     static int get_schema(ArrowArrayStream* stream, ArrowSchema* out) {
         CollectedArrow& self = of(stream);
         V2Error err;
-        if (duckdb_v2_arrow_result_get_schema(self.result, out, err.out()) !=
+        if (duckdb_v2_arrow_result_get_schema(self.result.get(), out, err.out()) !=
             DUCKDB_V2_ERROR_NONE) {
             self.error = err.text();
             return EIO;
@@ -570,35 +543,24 @@ class ParsedStatement {
    public:
     ParsedStatement(duckdb_v2_connection_handle con, const std::string& query) {
         V2Error err;
-        duckdb_v2_statement_iterator_handle statements = nullptr;
+        V2StatementIterator statements;
         err.check(duckdb_v2_parse_sql(con, query.data(), query.size(),
-                                      /*apply_invalidation_policy=*/true, &statements, err.out()));
-        duckdb_v2_sql_statement_handle extra = nullptr;
-        DUCKDB_V2_ERROR code = duckdb_v2_statement_iterator_next(statements, &stmt_, err.out());
-        if (code == DUCKDB_V2_ERROR_NONE && stmt_) {
-            code = duckdb_v2_statement_iterator_next(statements, &extra, err.out());
-        }
-        duckdb_v2_statement_iterator_destroy(&statements);
-        if (extra) {
-            duckdb_v2_sql_statement_destroy(&extra);
-            duckdb_v2_sql_statement_destroy(&stmt_);
-            throw DuckyError("ducky: expected one statement, got several");
-        }
-        if (code != DUCKDB_V2_ERROR_NONE) {
-            duckdb_v2_sql_statement_destroy(&stmt_);
-            err.check(code);
-        }
+                                      /*apply_invalidation_policy=*/true, statements.out(),
+                                      err.out()));
+        err.check(duckdb_v2_statement_iterator_next(statements.get(), stmt_.out(), err.out()));
         if (!stmt_) throw DuckyError("ducky: no statement to execute");
+        V2SqlStatement extra;
+        DUCKDB_V2_ERROR code =
+            duckdb_v2_statement_iterator_next(statements.get(), extra.out(), err.out());
+        // Several statements are the error to report, even if the second failed to parse.
+        if (extra) throw DuckyError("ducky: expected one statement, got several");
+        err.check(code);
     }
-    ~ParsedStatement() { duckdb_v2_sql_statement_destroy(&stmt_); }
 
-    ParsedStatement(const ParsedStatement&) = delete;
-    ParsedStatement& operator=(const ParsedStatement&) = delete;
-
-    duckdb_v2_sql_statement_handle get() const { return stmt_; }
+    duckdb_v2_sql_statement_handle get() const { return stmt_.get(); }
 
    private:
-    duckdb_v2_sql_statement_handle stmt_ = nullptr;
+    V2SqlStatement stmt_;
 };
 
 // Resurfaces every 10 ms so a Python signal can interrupt the query.
@@ -620,16 +582,11 @@ void drive(duckdb_v2_connection_handle con, Execution& execution) {
     }
 }
 
-DUCKDB_V2_ERROR drain(duckdb_v2_result_handle& result, duckdb_v2_error_info_handle* err) {
+DUCKDB_V2_ERROR drain(V2Result result, duckdb_v2_error_info_handle* err) {
     idx_t rows_changed = 0;
-    DUCKDB_V2_ERROR code;
-    {
-        // Execution may run Python UDFs on DuckDB workers.
-        release_gil_if_held release;
-        code = duckdb_v2_result_drain(result, &rows_changed, err);
-        duckdb_v2_result_destroy(&result);
-    }
-    return code;
+    // Execution may run Python UDFs on DuckDB workers.
+    release_gil_if_held release;
+    return duckdb_v2_result_drain(result.get(), &rows_changed, err);
 }
 
 // Raises DuckDB's message after `prefix`.
@@ -637,15 +594,15 @@ void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
                    const std::string& prefix) {
     ParsedStatement stmt(con, sql);
     V2Error err;
-    duckdb_v2_result_handle result = nullptr;
+    V2Result result;
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock, which another query may hold while it waits for the GIL.
         release_gil_if_held release;
-        code = duckdb_v2_statement_execute(con, stmt.get(), nullptr, nullptr, nullptr, 0, &result,
-                                           err.out());
+        code = duckdb_v2_statement_execute(con, stmt.get(), nullptr, nullptr, nullptr, 0,
+                                           result.out(), err.out());
     }
-    if (code == DUCKDB_V2_ERROR_NONE) code = drain(result, err.out());
+    if (code == DUCKDB_V2_ERROR_NONE) code = drain(std::move(result), err.out());
     err.check(code, prefix);
 }
 
@@ -656,17 +613,17 @@ duckdb_v2_factory_handle connection_factory(duckdb_v2_connection_handle con) {
     return factory;
 }
 
-duckdb_v2_result_handle execute_prepared(duckdb_v2_connection_handle con, const V2Prepared& stmt,
-                                         nb::handle parameters) {
+V2Result execute_prepared(duckdb_v2_connection_handle con, const V2Prepared& stmt,
+                          nb::handle parameters) {
     V2Parameters values(connection_factory(con), parameters, &stmt);
     V2Error err;
-    duckdb_v2_result_handle result = nullptr;
+    V2Result result;
     DUCKDB_V2_ERROR code;
     {
         release_gil_if_held release;
         code = duckdb_v2_prepared_statement_execute(stmt.get(), values.names(),
                                                     values.name_lengths(), values.values(),
-                                                    values.count(), &result, err.out());
+                                                    values.count(), result.out(), err.out());
     }
     err.check(code);
     return result;
@@ -678,8 +635,7 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
     V2Error err;
     for (nb::handle params : seq) {
         // Each execution binds only its own values, so a short row or a dict missing a key fails.
-        duckdb_v2_result_handle result = execute_prepared(con, stmt, params);
-        err.check(drain(result, err.out()));
+        err.check(drain(execute_prepared(con, stmt, params), err.out()));
         if (++since_check >= SIGNAL_CHECK_PERIOD) {
             since_check = 0;
             if (PyErr_CheckSignals() != 0) throw nb::python_error();
@@ -711,17 +667,13 @@ std::shared_ptr<DatabaseState> database_state(duckdb_v2_instance_handle instance
     V2Error err;
     duckdb_v2_object_cache_handle cache = nullptr;
     err.check(duckdb_v2_instance_get_object_cache(instance, &cache, err.out()));
-    duckdb_v2_object_cache_entry_handle entry = nullptr;
+    V2ObjectCacheEntry entry;
     err.check(duckdb_v2_object_cache_get_or_create(cache, TYPE.data(), TYPE.size(), KEY.data(),
-                                                   KEY.size(), &state_ref_create, nullptr, &entry,
-                                                   err.out()));
+                                                   KEY.size(), &state_ref_create, nullptr,
+                                                   entry.out(), err.out()));
     void* data = nullptr;
-    DUCKDB_V2_ERROR code = duckdb_v2_object_cache_entry_get_data(entry, &data, err.out());
-    std::shared_ptr<DatabaseState> state;
-    if (code == DUCKDB_V2_ERROR_NONE) state = *(std::shared_ptr<DatabaseState>*)data;
-    duckdb_v2_object_cache_entry_destroy(&entry);
-    err.check(code);
-    return state;
+    err.check(duckdb_v2_object_cache_entry_get_data(entry.get(), &data, err.out()));
+    return *(std::shared_ptr<DatabaseState>*)data;
 }
 
 }  // namespace
@@ -869,14 +821,6 @@ nb::tuple Connection::progress() const {
 
 namespace {
 
-struct V2Metrics {
-    duckdb_v2_query_metrics_handle handle = nullptr;
-    V2Metrics() = default;
-    V2Metrics(const V2Metrics&) = delete;
-    V2Metrics& operator=(const V2Metrics&) = delete;
-    ~V2Metrics() { duckdb_v2_query_metrics_destroy(&handle); }
-};
-
 // Renders values as v1 did, so existing profile readers parse them unchanged.
 std::vector<std::pair<std::string, std::string>> read_metrics(
     duckdb_v2_query_metrics_node_handle node) {
@@ -887,23 +831,23 @@ std::vector<std::pair<std::string, std::string>> read_metrics(
     for (idx_t i = 0; i < count; ++i) {
         const char* name = nullptr;
         idx_t name_length = 0;
-        duckdb_v2_value_handle value = nullptr;
+        V2Value value;
         if (duckdb_v2_query_metrics_node_get_metric_name(node, i, &name, &name_length, nullptr) !=
                 DUCKDB_V2_ERROR_NONE ||
-            duckdb_v2_query_metrics_node_get_metric_value(node, i, &value, nullptr) !=
+            duckdb_v2_query_metrics_node_get_metric_value(node, i, value.out(), nullptr) !=
                 DUCKDB_V2_ERROR_NONE) {
             continue;
         }
         idx_t length = 0;
-        if (duckdb_v2_value_to_string(value, nullptr, 0, &length, nullptr) ==
+        if (duckdb_v2_value_to_string(value.get(), nullptr, 0, &length, nullptr) !=
             DUCKDB_V2_ERROR_NONE) {
-            text.resize(length + 1);
-            if (duckdb_v2_value_to_string(value, text.data(), text.size(), &length, nullptr) ==
-                DUCKDB_V2_ERROR_NONE) {
-                out.emplace_back(std::string(name, name_length), std::string(text.data(), length));
-            }
+            continue;
         }
-        duckdb_v2_value_destroy(&value);
+        text.resize(length + 1);
+        if (duckdb_v2_value_to_string(value.get(), text.data(), text.size(), &length, nullptr) ==
+            DUCKDB_V2_ERROR_NONE) {
+            out.emplace_back(std::string(name, name_length), std::string(text.data(), length));
+        }
     }
     return out;
 }
@@ -942,12 +886,12 @@ nb::dict walk_operator(duckdb_v2_query_metrics_node_handle node) {
 // Group nodes (query, system, io, planner, ...) are keyed without the group.
 // None without a plan.
 nb::object profile_tree(duckdb_v2_connection_handle con) {
-    V2Metrics metrics;
+    V2QueryMetrics metrics;
     V2Error err;
     DUCKDB_V2_ERROR code;
     {
         release_gil_if_held release;
-        code = duckdb_v2_connection_get_query_metrics(con, &metrics.handle, err.out());
+        code = duckdb_v2_connection_get_query_metrics(con, metrics.out(), err.out());
     }
     // v1 reported the previous query's profile while a result streamed.
     if (code == DUCKDB_V2_ERROR_RESOURCE_IN_USE) {
@@ -955,7 +899,7 @@ nb::object profile_tree(duckdb_v2_connection_handle con) {
     }
     err.check(code, "ducky: ");
     duckdb_v2_query_metrics_node_handle root = nullptr;
-    err.check(duckdb_v2_query_metrics_get_root(metrics.handle, &root, err.out()), "ducky: ");
+    err.check(duckdb_v2_query_metrics_get_root(metrics.get(), &root, err.out()), "ducky: ");
     idx_t count = 0;
     duckdb_v2_query_metrics_node_get_child_count(root, &count, nullptr);
     if (count == 0) return nb::none();
@@ -1187,39 +1131,28 @@ V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query
         // Preparing takes the client context lock.
         release_gil_if_held release;
         code = duckdb_v2_prepared_statement_create(con, parsed.get(), /*require_cacheable=*/false,
-                                                   &prepared_, err.out());
+                                                   prepared_.out(), err.out());
     }
     err.check(code);
     // The parameter types the plan assumed, so executions can pass those types and reuse it.
-    duckdb_v2_schema_handle params = nullptr;
-    code = duckdb_v2_prepared_statement_get_parameters(prepared_, &params, err.out());
+    V2Schema params;
+    code = duckdb_v2_prepared_statement_get_parameters(prepared_.get(), params.out(), err.out());
     idx_t n = 0;
-    if (code == DUCKDB_V2_ERROR_NONE) code = duckdb_v2_schema_get_count(params, &n, err.out());
+    if (code == DUCKDB_V2_ERROR_NONE) {
+        code = duckdb_v2_schema_get_count(params.get(), &n, err.out());
+    }
     for (idx_t i = 0; i < n && code == DUCKDB_V2_ERROR_NONE; i++) {
         const char* name = nullptr;
         idx_t length = 0;
         duckdb_v2_logical_type_handle type = nullptr;
         DUCKDB_V2_LOGICAL_TYPE_ID id = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-        code = duckdb_v2_schema_get_field(params, i, &name, &length, &type, err.out());
+        code = duckdb_v2_schema_get_field(params.get(), i, &name, &length, &type, err.out());
         if (code != DUCKDB_V2_ERROR_NONE) break;
         duckdb_v2_logical_type_get_id(type, &id, nullptr);
         parameter_names_.emplace_back(name, length);
         parameter_types_.push_back(id);
     }
-    duckdb_v2_schema_destroy(&params);
-    if (code != DUCKDB_V2_ERROR_NONE) {
-        std::string message = err.text();
-        // Destroying the plan takes the client context lock.
-        release_gil_if_held release;
-        duckdb_v2_prepared_statement_destroy(&prepared_);
-        throw DuckyError(message);
-    }
-}
-
-V2Prepared::~V2Prepared() {
-    // Destroying the plan takes the client context lock.
-    release_gil_if_held release;
-    duckdb_v2_prepared_statement_destroy(&prepared_);
+    err.check(code);
 }
 
 int64_t V2Prepared::parameter_index(const std::string& key) const {
@@ -1243,26 +1176,24 @@ DUCKDB_V2_LOGICAL_TYPE_ID V2Prepared::planned_type(const std::string& key) const
 
 std::vector<std::pair<std::string, std::string>> V2Prepared::columns() const {
     V2Error err;
-    duckdb_v2_schema_handle schema = nullptr;
-    DUCKDB_V2_ERROR code = duckdb_v2_prepared_statement_get_schema(prepared_, &schema, err.out());
+    V2Schema schema;
+    DUCKDB_V2_ERROR code =
+        duckdb_v2_prepared_statement_get_schema(prepared_.get(), schema.out(), err.out());
     std::vector<std::pair<std::string, std::string>> out;
     if (code == DUCKDB_V2_ERROR_INPUT_METADATA_DEFERRED) return out;
     err.check(code);
     idx_t n = 0;
-    code = duckdb_v2_schema_get_count(schema, &n, err.out());
-    for (idx_t i = 0; i < n && code == DUCKDB_V2_ERROR_NONE; i++) {
+    err.check(duckdb_v2_schema_get_count(schema.get(), &n, err.out()));
+    for (idx_t i = 0; i < n; i++) {
         const char* name = nullptr;
         idx_t length = 0;
         duckdb_v2_logical_type_handle type = nullptr;
-        code = duckdb_v2_schema_get_field(schema, i, &name, &length, &type, err.out());
-        if (code != DUCKDB_V2_ERROR_NONE) break;
+        err.check(duckdb_v2_schema_get_field(schema.get(), i, &name, &length, &type, err.out()));
         // Named as result columns are, by their v1 type.
         duckdb_logical_type logical = duckdb_v2_logical_type_to_v1(type);
         out.emplace_back(std::string(name, length), duckdb_type_name(duckdb_get_type_id(logical)));
         duckdb_destroy_logical_type(&logical);
     }
-    duckdb_v2_schema_destroy(&schema);
-    err.check(code);
     return out;
 }
 
@@ -1387,12 +1318,12 @@ nb::object Connection::arrow_collected_stream(const std::string& query, nb::obje
         release_gil_if_held release;
         code = duckdb_v2_prepared_statement_execute_arrow(
             stmt.get().get(), params.names(), params.name_lengths(), params.values(),
-            params.count(), rows_per_batch, &collected->result, err.out());
+            params.count(), rows_per_batch, collected->result.out(), err.out());
     }
     err.check(code);
     // Read to its end anyway (see Execution).
-    duckdb_v2_arrow_result_retain(collected->result, nullptr);
-    collected->arrays = collect_arrow(con, collected->result);
+    duckdb_v2_arrow_result_retain(collected->result.get(), nullptr);
+    collected->arrays = collect_arrow(con, collected->result.get());
     stmt.retire();
 
     auto* stream = (ArrowArrayStream*)calloc(1, sizeof(ArrowArrayStream));

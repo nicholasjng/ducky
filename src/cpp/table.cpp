@@ -21,12 +21,12 @@ nb::object value_to_python(duckdb_v2_factory_handle factory, duckdb_v2_value_han
     bool is_null = false;
     e.check(duckdb_v2_value_is_null(val, &is_null, e.out()));
     if (is_null) return nb::none();
-    duckdb_v2_logical_type_handle type = nullptr;
-    e.check(duckdb_v2_value_get_logical_type(val, &type, e.out()));
     DUCKDB_V2_LOGICAL_TYPE_ID tid = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-    DUCKDB_V2_ERROR code = duckdb_v2_logical_type_get_id(type, &tid, e.out());
-    duckdb_v2_logical_type_destroy(&type);
-    e.check(code);
+    {
+        V2LogicalType type;
+        e.check(duckdb_v2_value_get_logical_type(val, type.out(), e.out()));
+        e.check(duckdb_v2_logical_type_get_id(type.get(), &tid, e.out()));
+    }
 
     // Reads the payload through `getter`, which converts it to its own type.
     auto get = [&](auto getter, auto out) {
@@ -62,23 +62,10 @@ nb::object value_to_python(duckdb_v2_factory_handle factory, duckdb_v2_value_han
             return nb::str(text, length);
         }
         default: {
-            duckdb_v2_logical_type_handle varchar = nullptr;
-            e.check(duckdb_v2_factory_create_type_from_id(
-                factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR, nullptr, nullptr, nullptr, 0, &varchar,
-                e.out()));
-            duckdb_v2_value_handle cast = nullptr;
-            code = duckdb_v2_value_cast(factory, val, varchar, &cast, e.out());
-            duckdb_v2_logical_type_destroy(&varchar);
-            e.check(code);
-            nb::object out;
-            try {
-                out = value_to_python(factory, cast);
-            } catch (...) {
-                duckdb_v2_value_destroy(&cast);
-                throw;
-            }
-            duckdb_v2_value_destroy(&cast);
-            return out;
+            V2LogicalType varchar = v2_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR, e);
+            V2Value cast;
+            e.check(duckdb_v2_value_cast(factory, val, varchar.get(), cast.out(), e.out()));
+            return value_to_python(factory, cast.get());
         }
     }
 }
@@ -295,17 +282,9 @@ void table_bind(duckdb_v2_function_bind_info_handle info,
                                                       e.out()));
         nb::list python_args;
         for (idx_t i = 0; i < n_params; ++i) {
-            duckdb_v2_value_handle val = nullptr;
-            e.check(duckdb_v2_function_bind_get_arg_value(info, i, &val, e.out()));
-            nb::object py_val;
-            try {
-                py_val = value_to_python(factory, val);
-            } catch (...) {
-                duckdb_v2_value_destroy(&val);
-                throw;
-            }
-            duckdb_v2_value_destroy(&val);
-            python_args.append(py_val);
+            V2Value val;
+            e.check(duckdb_v2_function_bind_get_arg_value(info, i, val.out(), e.out()));
+            python_args.append(value_to_python(factory, val.get()));
         }
 
         for (size_t i = 0; i < ctx->col_names.size(); ++i) {
@@ -316,10 +295,7 @@ void table_bind(duckdb_v2_function_bind_info_handle info,
 
         auto bd =
             std::make_unique<TableUDFBindData>(TableUDFBindData{ctx->factory.get(), python_args});
-        duckdb_v2_opaque data{bd.get(), &gil_delete<TableUDFBindData>, nullptr};
-        e.check(duckdb_v2_function_bind_set_bind_data(info, &data, e.out()));
-        // NOLINTNEXTLINE(bugprone-unused-return-value)
-        (void)bd.release();
+        v2_set_owned(&duckdb_v2_function_bind_set_bind_data, info, std::move(bd), e);
     });
 }
 
@@ -339,10 +315,7 @@ void table_init(duckdb_v2_data_source_init_global_info_handle info,
         if (!iterator) throw nb::python_error();
         nb::object gen = nb::steal(iterator);
         auto id = std::make_unique<TableUDFInitData>(TableUDFInitData{std::move(gen)});
-        duckdb_v2_opaque data{id.get(), &gil_delete<TableUDFInitData>, nullptr};
-        e.check(duckdb_v2_data_source_init_global_set_global_state(info, &data, e.out()));
-        // NOLINTNEXTLINE(bugprone-unused-return-value)
-        (void)id.release();
+        v2_set_owned(&duckdb_v2_data_source_init_global_set_global_state, info, std::move(id), e);
     });
 }
 
@@ -405,13 +378,6 @@ void table_main(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_h
     });
 }
 
-struct ParsedTypes {
-    std::vector<duckdb_v2_logical_type_handle> types;
-    ~ParsedTypes() {
-        for (duckdb_v2_logical_type_handle& t : types) duckdb_v2_logical_type_destroy(&t);
-    }
-};
-
 }  // namespace
 
 void create_table_function(Connection& con, const std::string& name, nb::callable factory,
@@ -430,9 +396,9 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     if (!nb::isinstance<nb::sequence>(parameters)) {
         throw DuckyError("ducky: table function '" + name + "': parameters must be a list");
     }
-    ParsedTypes param_types;
+    V2LogicalTypes param_types;
     for (auto item : nb::cast<nb::sequence>(parameters)) {
-        param_types.types.push_back(v2_parse_type(types, nb::cast<std::string>(item)));
+        param_types.push_back(v2_parse_type(types, nb::cast<std::string>(item)));
     }
 
     if (!nb::isinstance<nb::dict>(columns)) {
@@ -444,65 +410,50 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     }
     for (auto item : cols) {
         std::string col_name = nb::cast<std::string>(item.first);
-        duckdb_v2_logical_type_handle lt = v2_parse_type(types, nb::cast<std::string>(item.second));
-        // Push before validating so ~TableUDFContext owns (and frees) lt on throw.
-        ctx->col_names.push_back(col_name);
-        ctx->col_types.push_back(lt);
+        V2LogicalType lt = v2_parse_type(types, nb::cast<std::string>(item.second));
         DUCKDB_V2_LOGICAL_TYPE_ID tid = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-        err.check(duckdb_v2_logical_type_get_id(lt, &tid, err.out()));
-        ctx->col_type_ids.push_back(tid);
+        err.check(duckdb_v2_logical_type_get_id(lt.get(), &tid, err.out()));
         if (!table_output_type_supported(tid)) {
             throw DuckyError("ducky: table function '" + name + "': column '" + col_name +
-                             "' has unsupported type " + v2_type_name(lt) +
+                             "' has unsupported type " + v2_type_name(lt.get()) +
                              " (supported: BOOLEAN, [U]TINYINT..BIGINT, FLOAT, DOUBLE, VARCHAR, "
                              "BLOB, DATE, TIME, TIMESTAMP[_S/MS/NS/TZ])");
         }
+        ctx->col_names.push_back(col_name);
+        ctx->col_types.push_back(std::move(lt));
+        ctx->col_type_ids.push_back(tid);
     }
 
     const std::string failed = "ducky: failed to register table function '" + name + "': ";
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
-    duckdb_v2_table_function_handle f = nullptr;
-    check(duckdb_v2_table_function_create(types, &f, err.out()));
-    std::unique_ptr<duckdb_v2_table_function_handle, void (*)(duckdb_v2_table_function_handle*)>
-        f_guard(&f, [](duckdb_v2_table_function_handle* p) {
-            // A failed registration's function frees the context, whose destructor takes the GIL.
-            release_gil_if_held release;
-            duckdb_v2_table_function_destroy(p);
-        });
-    check(duckdb_v2_table_function_set_name(f, name.data(), name.size(), err.out()));
+    V2TableFunction f;
+    check(duckdb_v2_table_function_create(types, f.out(), err.out()));
+    check(duckdb_v2_table_function_set_name(f.get(), name.data(), name.size(), err.out()));
     duckdb_v2_function_signature_handle sig = nullptr;
-    check(duckdb_v2_table_function_get_signature(f, &sig, err.out()));
-    for (size_t i = 0; i < param_types.types.size(); ++i) {
+    check(duckdb_v2_table_function_get_signature(f.get(), &sig, err.out()));
+    for (size_t i = 0; i < param_types.size(); ++i) {
         std::string param = "arg" + std::to_string(i + 1);
         check(duckdb_v2_function_signature_add_parameter(
-            sig, param.data(), param.size(), param_types.types[i], nullptr,
+            sig, param.data(), param.size(), param_types[i], nullptr,
             DUCKDB_V2_FUNCTION_PARAMETER_KIND_POSITIONAL_ONLY, err.out()));
     }
-    // Ownership of ctx passes to the function object here.
-    // Its destroy callback runs whether or not registration succeeds.
-    duckdb_v2_opaque data{ctx.get(), &gil_delete<TableUDFContext>, nullptr};
-    check(duckdb_v2_table_function_set_user_data(f, &data, err.out()));
-    // NOLINTNEXTLINE(bugprone-unused-return-value)
-    (void)ctx.release();
-    check(duckdb_v2_table_function_set_bind_callback(f, &table_bind, err.out()));
+    v2_set_owned(&duckdb_v2_table_function_set_user_data, f.get(), std::move(ctx), err, failed);
+    check(duckdb_v2_table_function_set_bind_callback(f.get(), &table_bind, err.out()));
     // The function binds the call, and a data source holds the callbacks that scan.
     // It has no user data of its own, so its callbacks read the function's.
-    duckdb_v2_data_source_handle source = nullptr;
-    check(duckdb_v2_data_source_create(types, &source, err.out()));
-    std::unique_ptr<duckdb_v2_data_source_handle, void (*)(duckdb_v2_data_source_handle*)>
-        source_guard(&source,
-                     [](duckdb_v2_data_source_handle* p) { duckdb_v2_data_source_destroy(p); });
-    check(duckdb_v2_data_source_set_init_global_callback(source, &table_init, err.out()));
-    check(duckdb_v2_data_source_set_exec_callback(source, &table_main, err.out()));
-    check(duckdb_v2_table_function_set_data_source(f, source, err.out()));
-    check(duckdb_v2_table_function_set_projection_pushdown(f, false, err.out()));
+    V2DataSource source;
+    check(duckdb_v2_data_source_create(types, source.out(), err.out()));
+    check(duckdb_v2_data_source_set_init_global_callback(source.get(), &table_init, err.out()));
+    check(duckdb_v2_data_source_set_exec_callback(source.get(), &table_main, err.out()));
+    check(duckdb_v2_table_function_set_data_source(f.get(), source.get(), err.out()));
+    check(duckdb_v2_table_function_set_projection_pushdown(f.get(), false, err.out()));
 
     DUCKDB_V2_ERROR code;
     {
         // Registration takes the client context lock.
         // Another thread's query may hold it while its Python callback waits for the GIL.
         release_gil_if_held release;
-        code = duckdb_v2_connection_register_table_function(connection, f, err.out());
+        code = duckdb_v2_connection_register_table_function(connection, f.get(), err.out());
     }
     check(code);
     handle->state->plan_generation++;
