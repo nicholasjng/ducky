@@ -53,8 +53,14 @@ nb::object steal_or_throw(PyObject* obj) {
     return nb::steal(obj);
 }
 
+// The halves of a 128-bit integer in two's complement.
+struct Int128 {
+    uint64_t lo;
+    uint64_t hi;
+};
+
 // Raises DuckyError outside [-2^127, 2^127) when signed and [0, 2^128) when not.
-void py_long_to_int128(nb::handle value, bool is_signed, uint64_t& lo, uint64_t& hi) {
+Int128 py_long_to_int128(nb::handle value, bool is_signed) {
     const BindTypes& T = bind_types();
     PyObject* v = value.ptr();
     if (is_signed) {
@@ -71,8 +77,8 @@ void py_long_to_int128(nb::handle value, bool is_signed, uint64_t& lo, uint64_t&
 
     // N-bit two's complement is value mod 2^N, and Python's % returns the positive residue.
     nb::object wrapped = nb::borrow(value).attr("__mod__")(T.uint128_max_plus_one);
-    lo = nb::cast<uint64_t>(wrapped.attr("__and__")(T.mask64));
-    hi = nb::cast<uint64_t>(wrapped.attr("__rshift__")(nb::int_(64)));
+    return Int128{nb::cast<uint64_t>(wrapped.attr("__and__")(T.mask64)),
+                  nb::cast<uint64_t>(wrapped.attr("__rshift__")(nb::int_(64)))};
 }
 
 int64_t aware_datetime_to_utc_micros(nb::handle value) {
@@ -109,10 +115,9 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
         throw DuckyError("ducky: Decimal parameter at position " + std::to_string(idx) + " needs " +
                          std::to_string(width) + " digits; DuckDB DECIMAL holds at most 38");
     }
-    uint64_t lo = 0, hi = 0;
-    py_long_to_int128(unscaled, /*is_signed=*/true, lo, hi);
+    Int128 parts128 = py_long_to_int128(unscaled, /*is_signed=*/true);
     return duckdb_decimal{static_cast<uint8_t>(width), static_cast<uint8_t>(scale),
-                          duckdb_hugeint{lo, static_cast<int64_t>(hi)}};
+                          duckdb_hugeint{parts128.lo, static_cast<int64_t>(parts128.hi)}};
 }
 
 // The untyped NULL's type, which only parsing "NULL" creates.
@@ -246,13 +251,12 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         }
         PyErr_Clear();
         bool negative = PyObject_RichCompareBool(value.ptr(), nb::int_(0).ptr(), Py_LT) == 1;
-        uint64_t lo = 0, hi = 0;
-        py_long_to_int128(value, /*is_signed=*/negative, lo, hi);
+        Int128 wide = py_long_to_int128(value, /*is_signed=*/negative);
         if (negative) {
-            duckdb_v2_hugeint_t h{lo, static_cast<int64_t>(hi)};
+            duckdb_v2_hugeint_t h{wide.lo, static_cast<int64_t>(wide.hi)};
             return made(duckdb_v2_value_create_hugeint(factory_, &h, &out, err.out()));
         }
-        duckdb_v2_uhugeint_t h{lo, hi};
+        duckdb_v2_uhugeint_t h{wide.lo, wide.hi};
         return made(duckdb_v2_value_create_uhugeint(factory_, &h, &out, err.out()));
     }
     if (nb::isinstance<nb::float_>(value)) {
@@ -338,9 +342,9 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
     }
     if (nb::isinstance(value, T.uuid)) {
         // UUID.int is unsigned, but storage flips its top bit so UUIDs sort as signed integers.
-        uint64_t lo = 0, hi = 0;
-        py_long_to_int128(value.attr("int"), /*is_signed=*/false, lo, hi);
-        duckdb_v2_hugeint_t h{lo, static_cast<int64_t>(hi ^ (static_cast<uint64_t>(1) << 63))};
+        Int128 id = py_long_to_int128(value.attr("int"), /*is_signed=*/false);
+        duckdb_v2_hugeint_t h{id.lo,
+                              static_cast<int64_t>(id.hi ^ (static_cast<uint64_t>(1) << 63))};
         return made(duckdb_v2_value_create_uuid(factory_, &h, &out, err.out()));
     }
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {

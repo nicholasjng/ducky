@@ -155,10 +155,13 @@ class V2HandleList {
 // That data's destructor takes the GIL, so the function goes with the GIL released.
 template <typename T, DUCKDB_V2_ERROR (*Destroy)(T*)>
 DUCKDB_V2_ERROR destroy_releasing_gil(T* handle) {
-    release_gil_if_held release;
+    ScopedGilRelease release;
     return Destroy(handle);
 }
 
+// Closing a database destroys its functions, whose destructors take the GIL.
+// The last handle to an instance therefore goes with the GIL released.
+using V2Instance = V2Handle<duckdb_v2_instance_handle, &duckdb_v2_instance_destroy>;
 using V2LogicalType = V2Handle<duckdb_v2_logical_type_handle, &duckdb_v2_logical_type_destroy>;
 using V2LogicalTypes = V2HandleList<duckdb_v2_logical_type_handle, &duckdb_v2_logical_type_destroy>;
 using V2Value = V2Handle<duckdb_v2_value_handle, &duckdb_v2_value_destroy>;
@@ -243,7 +246,7 @@ inline V2LogicalType v2_parse_type(duckdb_v2_factory_handle factory, const std::
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock, which a query elsewhere may hold while it needs the GIL.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_factory_create_type_from_text(factory, text.data(), text.size(), out.out(),
                                                        err.out());
     }

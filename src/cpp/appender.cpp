@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <string>
 
 #include "arrow_abi.h"
@@ -19,21 +20,23 @@
 
 namespace {
 
-// False for types without a flat NumPy layout (VARCHAR, nested, DECIMAL, HUGEINT, INTERVAL).
-// Those take the row path.
-struct FlatDType {
-    nb::dlpack::dtype dtype;
-    size_t elem_size;
-};
-
-bool flat_dtype_for(duckdb_type t, FlatDType& out) {
-    if (const TypeSpec* spec = typespec_for(t)) {
-        out.dtype = spec->dtype();
-        out.elem_size = spec->size;
-        return true;
-    }
-    return false;
+// Always destroys the error data, so callers cannot leak it on either path.
+// nullopt without an error.
+std::optional<std::string> arrow_error(duckdb_error_data err) {
+    if (!err) return std::nullopt;
+    std::optional<std::string> message;
+    if (duckdb_error_data_has_error(err)) message = duckdb_error_data_message(err);
+    duckdb_destroy_error_data(&err);
+    return message;
 }
+
+// Filled through `&guard.schema` as an out-parameter.
+struct ConvertedSchemaRelease {
+    duckdb_arrow_converted_schema schema = nullptr;
+    ~ConvertedSchemaRelease() {
+        if (schema) duckdb_destroy_arrow_converted_schema(&schema);
+    }
+};
 
 std::string quote_ident(const std::string& s) {
     std::string out;
@@ -81,7 +84,7 @@ TableIntrospection introspect_table(duckdb_v2_connection_handle con,
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock (see Appender::Appender).
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_connection_describe_table(con, name.get(), desc.out(), err.out());
     }
     err.check(code, failed);
@@ -132,7 +135,7 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
     {
         // Creating, flushing and closing an appender take the client context lock.
         // Another thread's query may hold it while its Python callback waits for the GIL.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         if (catalog) {
             state = duckdb_appender_create_ext(
                 con, catalog->c_str(), schema ? schema->c_str() : nullptr, table.c_str(), &handle_);
@@ -177,7 +180,7 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
     } catch (...) {
         for (auto& lt : types_) duckdb_destroy_logical_type(&lt);
         types_.clear();
-        release_gil_if_held release;
+        ScopedGilRelease release;
         duckdb_appender_destroy(&handle_);
         throw;
     }
@@ -194,7 +197,7 @@ Appender::~Appender() {
     // duckdb_appender_destroy closes and drops that error.
     // Only close() or a `with` block reports it.
     if (handle_) {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         duckdb_appender_destroy(&handle_);
         handle_ = nullptr;
     }
@@ -245,7 +248,7 @@ void Appender::flush() {
     auto lock = lock_open();
     duckdb_state state;
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         state = duckdb_appender_flush(handle_);
     }
     check_state(state, "appender flush failed");
@@ -255,7 +258,7 @@ void Appender::close() {
     auto lock = lock_releasing_gil(mu_);
     if (!handle_) return;
     // Best-effort: surface the close error, but always destroy.
-    release_gil_if_held release;
+    ScopedGilRelease release;
     duckdb_state state = duckdb_appender_close(handle_);
     std::string error_message;
     if (state == DuckDBError) {
@@ -561,7 +564,7 @@ void Appender::append_row(nb::args values) {
     // Staged values match their columns' types exactly.
     // These appends therefore don't cast and cannot fail on the values.
     // Appending can flush a full buffer, which takes the client context lock (see the constructor).
-    release_gil_if_held release;
+    ScopedGilRelease release;
     for (idx_t i = 0; i < n_cols; ++i) {
         if (append_staged(handle_, row[i]) == DuckDBError) {
             // Unexpected.
@@ -593,13 +596,15 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
             throw DuckyError("ducky: column '" + name + "' must be 1-D, got " +
                              std::to_string(arr.ndim()) + "-D");
         }
-        FlatDType expect;
-        if (!flat_dtype_for(type_ids_[idx], expect)) {
+        // Types without a flat NumPy layout (VARCHAR, nested, DECIMAL, HUGEINT, INTERVAL) take
+        // the row path.
+        const TypeSpec* expect = typespec_for(type_ids_[idx]);
+        if (!expect) {
             throw DuckyError("ducky: columnar append for type " +
                              std::string(duckdb_type_name(type_ids_[idx])) +
                              " not supported in v1 (column '" + name + "'); use append_row");
         }
-        if (!dtype_eq(arr.dtype(), expect.dtype)) {
+        if (!dtype_eq(arr.dtype(), expect->dtype())) {
             throw DuckyError("ducky: column '" + name + "' dtype mismatch (target is " +
                              duckdb_type_name(type_ids_[idx]) + ")");
         }
@@ -652,7 +657,7 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
     // Changing the active columns flushes buffered rows.
     duckdb_state state;
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         state = duckdb_appender_clear_columns(handle_);
         for (idx_t i : present) {
             if (state == DuckDBError) break;
@@ -663,12 +668,12 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
         check_state(state, "selecting the appended columns failed");
         append_column_slices(present, col_arrays, mask_arrays, mask_present, n_rows);
     } catch (...) {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         duckdb_appender_clear_columns(handle_);
         throw;
     }
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         state = duckdb_appender_clear_columns(handle_);
     }
     check_state(state, "flushing the appended columns failed");
@@ -696,11 +701,9 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
         for (idx_t k = 0; k < static_cast<idx_t>(present.size()); ++k) {
             idx_t i = present[k];
             duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, k);
-            FlatDType d;
-            flat_dtype_for(type_ids_[i], d);
+            size_t elem_size = typespec_for(type_ids_[i])->size;  // checked above
             const uint8_t* src = static_cast<const uint8_t*>(arrays[i].data());
-            std::memcpy(duckdb_vector_get_data(vec), src + offset * d.elem_size,
-                        this_n * d.elem_size);
+            std::memcpy(duckdb_vector_get_data(vec), src + offset * elem_size, this_n * elem_size);
 
             if (mask_present[i]) {
                 duckdb_vector_ensure_validity_writable(vec);
@@ -716,7 +719,7 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
         duckdb_state state;
         {
             // Appending can flush a full buffer (see the constructor).
-            release_gil_if_held release;
+            ScopedGilRelease release;
             state = duckdb_append_data_chunk(handle_, chunk);
         }
         if (state == DuckDBError) {
@@ -735,11 +738,10 @@ void Appender::append_arrow(nb::object source) {
     // duckdb_data_chunk_from_arrow takes the array's buffers.
     // Its release is nulled so the caller's guard or capsule does not free them again.
     auto append_rows = [&](duckdb_arrow_converted_schema converted, ArrowArray* array) {
-        std::string err;
         duckdb_data_chunk chunk = nullptr;
-        if (drain_arrow_error(duckdb_data_chunk_from_arrow(con, array, converted, &chunk), err)) {
+        if (auto err = arrow_error(duckdb_data_chunk_from_arrow(con, array, converted, &chunk))) {
             if (chunk) duckdb_destroy_data_chunk(&chunk);
-            throw DuckyError("ducky: failed to convert Arrow data to a DuckDB chunk: " + err);
+            throw DuckyError("ducky: failed to convert Arrow data to a DuckDB chunk: " + *err);
         }
         array->release = nullptr;
         duckdb_state st = duckdb_append_data_chunk(handle_, chunk);
@@ -750,7 +752,7 @@ void Appender::append_arrow(nb::object source) {
     // A longer batch therefore goes in as zero-copy windows of at most duckdb_vector_size() rows.
     auto append_batch = [&](duckdb_arrow_converted_schema converted, ArrowArray* array) {
         // Appending can flush a full buffer (see the constructor).
-        release_gil_if_held release;
+        ScopedGilRelease release;
         idx_t rows = static_cast<idx_t>(array->length);
         idx_t window = duckdb_vector_size();
         if (rows <= window) {
@@ -784,10 +786,9 @@ void Appender::append_arrow(nb::object source) {
         }
         SchemaRelease schema_guard{&schema};
 
-        std::string err;
         ConvertedSchemaRelease conv;
-        if (drain_arrow_error(duckdb_schema_from_arrow(con, &schema, &conv.schema), err)) {
-            throw DuckyError("ducky: failed to convert the Arrow schema: " + err);
+        if (auto err = arrow_error(duckdb_schema_from_arrow(con, &schema, &conv.schema))) {
+            throw DuckyError("ducky: failed to convert the Arrow schema: " + *err);
         }
 
         for (;;) {
@@ -812,10 +813,9 @@ void Appender::append_arrow(nb::object source) {
             PyErr_Clear();
             throw DuckyError("ducky: __arrow_c_array__ did not return (schema, array) capsules");
         }
-        std::string err;
         ConvertedSchemaRelease conv;
-        if (drain_arrow_error(duckdb_schema_from_arrow(con, schema, &conv.schema), err)) {
-            throw DuckyError("ducky: failed to convert the Arrow schema: " + err);
+        if (auto err = arrow_error(duckdb_schema_from_arrow(con, schema, &conv.schema))) {
+            throw DuckyError("ducky: failed to convert the Arrow schema: " + *err);
         }
         append_batch(conv.schema, array);
     } else {

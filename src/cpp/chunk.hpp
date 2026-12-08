@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,9 +62,16 @@ class Chunk {
 
    private:
     idx_t resolve(nb::object key) const { return schema_->resolve(key); }
-    // False unless the values are one contiguous buffer, which a zero-copy view needs.
-    // A flat column qualifies, and so does an ARRAY of one.
-    bool dense(idx_t i, void*& data, nb::dlpack::dtype& dtype, std::vector<size_t>& shape);
+    // A column whose values are one contiguous buffer, which a zero-copy view needs.
+    struct DenseColumn {
+        void* data;
+        nb::dlpack::dtype dtype;
+        std::vector<size_t> shape;
+    };
+    // A flat column qualifies, and so does an ARRAY of one. nullopt for the others.
+    std::optional<DenseColumn> dense(idx_t i);
+    // For the DLPack consumers, which have no other view of a column.
+    DenseColumn dense_or_throw(idx_t i);
     duckdb_vector vector(idx_t i) const { return duckdb_data_chunk_get_vector(chunk_, i); }
     duckdb_logical_type logical_type(idx_t i);
     duckdb_type type_id(idx_t i);

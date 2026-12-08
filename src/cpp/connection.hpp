@@ -121,8 +121,6 @@ class Connection {
         const std::string& query_;
         std::unique_ptr<V2Prepared> stmt_;
     };
-    // Requires the GIL.
-    static void clear_arrow_sources(DatabaseState& state);
     void maybe_emit_profile(duckdb_v2_connection_handle connection, const std::string& query);
 
     // Front is most recently used.

@@ -3,6 +3,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,7 +37,8 @@ struct ArrayLayout {
     size_t values_per_row = 1;
 };
 
-bool array_layout(duckdb_logical_type logical, ArrayLayout& out);
+// nullopt unless `logical` is an ARRAY whose innermost type NumPy holds as stored.
+std::optional<ArrayLayout> array_layout(duckdb_logical_type logical);
 
 inline duckdb_vector array_leaf(duckdb_vector v, const ArrayLayout& layout) {
     for (size_t i = 0; i < layout.dims.size(); ++i) v = duckdb_array_vector_get_child(v);

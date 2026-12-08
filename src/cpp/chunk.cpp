@@ -10,16 +10,6 @@
 
 namespace {
 
-// Temporal types map to their integer storage, which keeps their views zero-copy.
-// DATE is int32 days and TIMESTAMP is int64 micros.
-bool dtype_for(duckdb_type t, nb::dlpack::dtype& out) {
-    if (const TypeSpec* spec = typespec_for(t)) {
-        out = spec->dtype();
-        return true;
-    }
-    return false;
-}
-
 // nanobind cannot describe structured dtypes, so NumPy reinterprets a uint8 view.
 // `owner` pins the underlying buffer.
 nb::object make_struct_view(void* data, size_t n, size_t itemsize, nb::object dtype,
@@ -32,24 +22,24 @@ nb::object make_struct_view(void* data, size_t n, size_t itemsize, nb::object dt
 
 }  // namespace
 
-bool Chunk::dense(idx_t i, void*& data, nb::dlpack::dtype& dtype, std::vector<size_t>& shape) {
+// Temporal types map to their integer storage, which keeps their views zero-copy.
+// DATE is int32 days and TIMESTAMP is int64 micros.
+std::optional<Chunk::DenseColumn> Chunk::dense(idx_t i) {
     duckdb_type tid = type_id(i);
-    shape.assign(1, static_cast<size_t>(size_));
-    if (dtype_for(tid, dtype)) {
-        data = duckdb_vector_get_data(vector(i));
-        return true;
+    std::vector<size_t> shape{static_cast<size_t>(size_)};
+    if (const TypeSpec* spec = typespec_for(tid)) {
+        return DenseColumn{duckdb_vector_get_data(vector(i)), spec->dtype(), std::move(shape)};
     }
-    if (tid == DUCKDB_TYPE_ENUM) {  // the dictionary codes
-        (void)dtype_for(duckdb_enum_internal_type(logical_type(i)), dtype);
-        data = duckdb_vector_get_data(vector(i));
-        return true;
+    if (tid == DUCKDB_TYPE_ENUM) {  // the dictionary codes, always a supported primitive
+        const TypeSpec* spec = typespec_for(duckdb_enum_internal_type(logical_type(i)));
+        return DenseColumn{duckdb_vector_get_data(vector(i)), spec->dtype(), std::move(shape)};
     }
-    ArrayLayout layout;
-    if (tid != DUCKDB_TYPE_ARRAY || !array_layout(logical_type(i), layout)) return false;
-    dtype = layout.leaf->dtype();
-    shape.insert(shape.end(), layout.dims.begin(), layout.dims.end());
-    data = duckdb_vector_get_data(array_leaf(vector(i), layout));
-    return true;
+    if (tid != DUCKDB_TYPE_ARRAY) return std::nullopt;
+    std::optional<ArrayLayout> layout = array_layout(logical_type(i));
+    if (!layout) return std::nullopt;
+    shape.insert(shape.end(), layout->dims.begin(), layout->dims.end());
+    return DenseColumn{duckdb_vector_get_data(array_leaf(vector(i), *layout)),
+                       layout->leaf->dtype(), std::move(shape)};
 }
 
 Chunk::Chunk(duckdb_data_chunk chunk, std::shared_ptr<const ChunkSchema> schema,
@@ -118,14 +108,11 @@ nb::object Chunk::column(nb::object key, nb::handle owner) {
 }
 
 nb::object Chunk::column_at(idx_t i, nb::handle owner) {
-    void* data;
-    nb::dlpack::dtype dtype;
-    std::vector<size_t> shape;
-    if (dense(i, data, dtype, shape)) {
-        return nb::cast(nb::ndarray<nb::numpy, nb::ro>(data, shape.size(), shape.data(), owner,
-                                                       nullptr, dtype));
+    if (std::optional<DenseColumn> col = dense(i)) {
+        return nb::cast(nb::ndarray<nb::numpy, nb::ro>(
+            col->data, col->shape.size(), col->shape.data(), owner, nullptr, col->dtype));
     }
-    data = duckdb_vector_get_data(vector(i));
+    void* data = duckdb_vector_get_data(vector(i));
     size_t n = static_cast<size_t>(size_);
     duckdb_type tid = type_id(i);
 
@@ -144,40 +131,37 @@ nb::object Chunk::column_at(idx_t i, nb::handle owner) {
         if (internal == DUCKDB_TYPE_HUGEINT) {
             return make_struct_view(data, n, sizeof(duckdb_hugeint), sd.hugeint, owner);
         }
-        nb::dlpack::dtype idtype;
-        (void)dtype_for(internal, idtype);  // internal is always a supported primitive
+        // The internal type is always a supported primitive.
         size_t shape[1] = {n};
-        return nb::cast(nb::ndarray<nb::numpy, nb::ro>(data, 1, shape, owner, nullptr, idtype));
+        return nb::cast(nb::ndarray<nb::numpy, nb::ro>(data, 1, shape, owner, nullptr,
+                                                       typespec_for(internal)->dtype()));
     }
 
     throw DuckyError(std::string("ducky: column type ") + duckdb_type_name(tid) +
                      " has no flat ndarray representation; use .arrow() for this column");
 }
 
-nb::object Chunk::dlpack(nb::object key, nb::handle owner) {
-    idx_t i = resolve(key);
-    void* data;
-    nb::dlpack::dtype dtype;
-    std::vector<size_t> shape;
-    if (!dense(i, data, dtype, shape)) {
+Chunk::DenseColumn Chunk::dense_or_throw(idx_t i) {
+    std::optional<DenseColumn> col = dense(i);
+    if (!col) {
         throw DuckyError(std::string("ducky: column type ") + duckdb_type_name(type_id(i)) +
                          " has no flat DLPack representation; use .column() for structured types");
     }
-    return nb::cast(nb::ndarray<nb::array_api, nb::ro>(data, shape.size(), shape.data(), owner,
-                                                       nullptr, dtype));
+    return std::move(*col);
+}
+
+nb::object Chunk::dlpack(nb::object key, nb::handle owner) {
+    idx_t i = resolve(key);
+    DenseColumn col = dense_or_throw(i);
+    return nb::cast(nb::ndarray<nb::array_api, nb::ro>(col.data, col.shape.size(), col.shape.data(),
+                                                       owner, nullptr, col.dtype));
 }
 
 nb::object Chunk::mlx(nb::object key, nb::handle owner) {
     idx_t i = resolve(key);
-    void* data;
-    nb::dlpack::dtype dtype;
-    std::vector<size_t> shape;
-    if (!dense(i, data, dtype, shape)) {
-        throw DuckyError(std::string("ducky: column type ") + duckdb_type_name(type_id(i)) +
-                         " has no flat DLPack representation; use .column() for structured types");
-    }
-    return nb::cast(
-        nb::ndarray<nb::mlx, nb::ro>(data, shape.size(), shape.data(), owner, nullptr, dtype));
+    DenseColumn col = dense_or_throw(i);
+    return nb::cast(nb::ndarray<nb::mlx, nb::ro>(col.data, col.shape.size(), col.shape.data(),
+                                                 owner, nullptr, col.dtype));
 }
 
 nb::list Chunk::categories(nb::object key) {

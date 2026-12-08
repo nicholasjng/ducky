@@ -5,14 +5,13 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "duckdb.h"
 #include "v2.hpp"
 
 namespace nb = nanobind;
-
-class Connection;
 
 struct ArrowSource {
     // Reusable sources (tables, data frames) are re-streamed for every scan.
@@ -24,16 +23,46 @@ struct ArrowSource {
 };
 
 // A database's Arrow sources for replacement scans, shared by its connections.
-struct ArrowRegistry {
+// A source's key is its lowercased name: DuckDB resolves table names case-insensitively.
+class ArrowRegistry {
+   public:
     ArrowRegistry() = default;
     ArrowRegistry(const ArrowRegistry&) = delete;
     ArrowRegistry& operator=(const ArrowRegistry&) = delete;
     // DuckDB may drop the last reference from a thread without the GIL.
     ~ArrowRegistry();
 
-    std::mutex mu;
-    // Keyed by the lowercased name: DuckDB resolves table names case-insensitively.
-    tsl::robin_map<std::string, ArrowSource> sources;
+    // Registers `obj` as `name`, in place of a source of that name.
+    // Requires the GIL.
+    void put(const std::string& name, nb::object obj);
+    // False when no source has the name.
+    // Requires the GIL.
+    bool remove(const std::string& name);
+    // Requires the GIL.
+    void clear();
+
+    // Touches no Python object, so it needs no GIL.
+    bool contains(const std::string& key);
+    // A copy of the source, as it was before the call.
+    // `consume` marks a one-shot source as read.
+    // Requires the GIL.
+    std::optional<ArrowSource> find(const std::string& key, bool consume = false);
+
+    // Calls `visit` with each Python object held, until one returns nonzero.
+    // For tp_traverse only: GC holds the GIL or stops all threads, so taking the lock could
+    // deadlock.
+    template <typename Visit>
+    int visit_unlocked(Visit&& visit) const {
+        for (const auto& [key, source] : sources_) {
+            if (int result = visit(source.object.ptr())) return result;
+            if (int result = visit(source.stream.ptr())) return result;
+        }
+        return 0;
+    }
+
+   private:
+    std::mutex mu_;
+    tsl::robin_map<std::string, ArrowSource> sources_;
 };
 
 // The table function that scans a source, catalogued on the database: once per database.
@@ -45,9 +74,3 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
 // gets its own.
 void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
                                     const std::shared_ptr<ArrowRegistry>& registry);
-
-// Requires the GIL.
-void register_arrow_source(ArrowRegistry& registry, const std::string& name, nb::object obj);
-// False when no source has the name.
-// Requires the GIL.
-bool unregister_arrow_source(ArrowRegistry& registry, const std::string& name);

@@ -51,11 +51,11 @@ nb::dict profile_node(nb::dict metrics, nb::list children) {
 
 // Keys drop `operator.`, as v1's did.
 nb::dict walk_operator(duckdb_v2_query_metrics_node_handle node) {
-    constexpr std::string_view prefix = "operator.";
+    constexpr std::string_view kPrefix = "operator.";
     nb::dict metrics;
     for (auto& [name, text] : read_metrics(node)) {
         std::string_view key = name;
-        if (key.substr(0, prefix.size()) == prefix) key.remove_prefix(prefix.size());
+        if (key.substr(0, kPrefix.size()) == kPrefix) key.remove_prefix(kPrefix.size());
         metrics[nb::str(key.data(), key.size())] = nb::str(text.data(), text.size());
     }
     nb::list children;
@@ -78,7 +78,7 @@ nb::object profile_tree(duckdb_v2_connection_handle con) {
     V2Error err;
     DUCKDB_V2_ERROR code;
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_connection_get_query_metrics(con, metrics.out(), err.out());
     }
     // v1 reported the previous query's profile while a result streamed.

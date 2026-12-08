@@ -43,7 +43,7 @@ DUCKDB_V2_ERROR drain(V2Result result, duckdb_v2_error_info_handle* err) {
     idx_t rows_changed = 0;
     // Execution may run Python UDFs on DuckDB workers.
     // The result goes in the same release, not in one of its own.
-    release_gil_if_held release;
+    ScopedGilRelease release;
     DUCKDB_V2_ERROR code = duckdb_v2_result_drain(result.get(), &rows_changed, err);
     result.reset();
     return code;
@@ -79,7 +79,7 @@ void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock, which another query may hold while it waits for the GIL.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_statement_execute(con, stmt.get(), nullptr, nullptr, nullptr, 0,
                                            result.out(), err.out());
     }
@@ -101,7 +101,7 @@ V2Result execute_prepared(duckdb_v2_connection_handle con, const V2Prepared& stm
     V2Result result;
     DUCKDB_V2_ERROR code;
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_prepared_statement_execute(stmt.get(), values.names(),
                                                     values.name_lengths(), values.values(),
                                                     values.count(), result.out(), err.out());
@@ -111,13 +111,13 @@ V2Result execute_prepared(duckdb_v2_connection_handle con, const V2Prepared& stm
 }
 
 void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, nb::handle seq) {
-    constexpr idx_t SIGNAL_CHECK_PERIOD = 1024;
+    constexpr idx_t kSignalCheckPeriod = 1024;
     idx_t since_check = 0;
     V2Error err;
     for (nb::handle params : seq) {
         // Each execution binds only its own values, so a short row or a dict missing a key fails.
         err.check(drain(execute_prepared(con, stmt, params), err.out()));
-        if (++since_check >= SIGNAL_CHECK_PERIOD) {
+        if (++since_check >= kSignalCheckPeriod) {
             since_check = 0;
             if (PyErr_CheckSignals() != 0) throw nb::python_error();
         }
@@ -131,7 +131,7 @@ V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query
     DUCKDB_V2_ERROR code;
     {
         // Preparing takes the client context lock.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_prepared_statement_create(con, parsed.get(), /*require_cacheable=*/false,
                                                    prepared_.out(), err.out());
     }
@@ -214,7 +214,7 @@ PreparedStatement::~PreparedStatement() = default;
 std::unique_lock<std::mutex> PreparedStatement::lock_valid() const {
     std::unique_lock<std::mutex> lock = lock_releasing_gil(mu_);
     if (!stmt_) throw DuckyError("ducky: prepared statement is closed");
-    uint64_t generation = handle_->state->plan_generation.load();
+    uint64_t generation = handle_->state->plan_generation();
     if (generation != plan_generation_) {
         stmt_ = std::make_unique<V2Prepared>(handle_->connection_v2, query_);
         plan_generation_ = generation;

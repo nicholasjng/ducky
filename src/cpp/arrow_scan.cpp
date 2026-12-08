@@ -18,7 +18,7 @@ namespace nb = nanobind;
 
 namespace {
 
-const char* const SCAN_FUNCTION = "ducky_arrow_scan";
+const char* const kScanFunction = "ducky_arrow_scan";
 
 std::string lowercase(const std::string& s) {
     std::string out = s;
@@ -81,58 +81,44 @@ struct ArrowScanLocal {
                      (m ? std::string(": ") + m : ""));
 }
 
+// A source's stream, borrowed from the capsule that owns it.
+struct SourceStream {
+    nb::object capsule;
+    ArrowArrayStream* stream = nullptr;
+};
+
 // `consume` marks a one-shot source as read, so a second read raises instead of being empty.
 // Requires the GIL.
-nb::object source_stream(ArrowRegistry* reg, const std::string& key, bool consume,
-                         ArrowArrayStream*& out) {
-    nb::object object, capsule;
-    {
-        std::lock_guard<std::mutex> lock(reg->mu);
-        auto it = reg->sources.find(key);
-        if (it == reg->sources.end()) {
-            throw DuckyError("ducky: no Arrow source registered as '" + key + "'");
-        }
-        ArrowSource& source = it.value();
-        if (source.stream.is_valid()) {
-            if (consume && source.consumed) {
-                throw DuckyError("ducky: the Arrow source '" + key +
-                                 "' is a one-shot reader and was already scanned; register it "
-                                 "again, or register a reusable source such as a pyarrow.Table");
-            }
-            if (consume) source.consumed = true;
-            capsule = source.stream;
-        } else {
-            object = source.object;
-        }
+SourceStream source_stream(ArrowRegistry* reg, const std::string& key, bool consume) {
+    std::optional<ArrowSource> source = reg->find(key, consume);
+    if (!source) throw DuckyError("ducky: no Arrow source registered as '" + key + "'");
+    if (source->stream.is_valid() && consume && source->consumed) {
+        throw DuckyError("ducky: the Arrow source '" + key +
+                         "' is a one-shot reader and was already scanned; register it "
+                         "again, or register a reusable source such as a pyarrow.Table");
     }
-    if (!capsule.is_valid()) capsule = object.attr("__arrow_c_stream__")();
-    out = static_cast<ArrowArrayStream*>(PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream"));
-    if (!out) {
+    SourceStream out;
+    out.capsule =
+        source->stream.is_valid() ? source->stream : source->object.attr("__arrow_c_stream__")();
+    out.stream = static_cast<ArrowArrayStream*>(
+        PyCapsule_GetPointer(out.capsule.ptr(), "arrow_array_stream"));
+    if (!out.stream) {
         PyErr_Clear();
         throw DuckyError("ducky: '" + key + "' did not yield an 'arrow_array_stream' capsule");
     }
-    return capsule;
+    return out;
 }
 
-// A source's schema, for planning.
-// Requires the GIL, also to destroy it.
-struct SourceSchema {
-    nb::object holder;    // the capsule the schema is borrowed from, if any
-    ArrowSchema owned{};  // else read off a stream
+// A schema borrowed from the capsule that owns it.
+struct StatedSchema {
+    nb::object capsule;
     ArrowSchema* schema = nullptr;
-
-    SourceSchema() = default;
-    SourceSchema(const SourceSchema&) = delete;
-    SourceSchema& operator=(const SourceSchema&) = delete;
-    ~SourceSchema() {
-        if (owned.release) owned.release(&owned);
-    }
 };
 
 // The schema an object states without producing a stream, through the Arrow PyCapsule interface.
 // The object's own, or its `schema` attribute's, as a pyarrow.RecordBatchReader has it.
-// False when it states none.
-bool stated_schema(nb::handle object, SourceSchema& out) {
+// nullopt when it states none.
+std::optional<StatedSchema> stated_schema(nb::handle object) {
     nb::object provider;
     if (nb::hasattr(object, "__arrow_c_schema__")) {
         provider = nb::borrow(object);
@@ -140,42 +126,60 @@ bool stated_schema(nb::handle object, SourceSchema& out) {
         nb::object schema = object.attr("schema");
         if (nb::hasattr(schema, "__arrow_c_schema__")) provider = std::move(schema);
     }
-    if (!provider.is_valid()) return false;
+    if (!provider.is_valid()) return std::nullopt;
     nb::object capsule;
     try {
         capsule = provider.attr("__arrow_c_schema__")();
     } catch (nb::python_error&) {
         // The stream states the schema too, and reports what is wrong with the source.
-        return false;
+        return std::nullopt;
     }
     auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsule.ptr(), "arrow_schema"));
     if (!schema) {
         PyErr_Clear();
-        return false;
+        return std::nullopt;
     }
     // A table's schema is a struct of its columns. Anything else is read off the stream.
-    if (!schema->format || std::strcmp(schema->format, "+s") != 0) return false;
-    out.holder = std::move(capsule);
-    out.schema = schema;
-    return true;
+    if (!schema->format || std::strcmp(schema->format, "+s") != 0) return std::nullopt;
+    return StatedSchema{std::move(capsule), schema};
 }
 
+// A source's schema, for planning.
 // A reusable source makes a stream for every scan, and making one can cost a conversion or a
 // query. Planning therefore asks the object for its schema, and opens a stream only if it has
 // none to state. A one-shot source's stream is already open, and reading its schema takes no rows.
-void source_schema(ArrowRegistry* reg, const std::string& key, SourceSchema& out) {
-    nb::object object;
-    {
-        std::lock_guard<std::mutex> lock(reg->mu);
-        auto it = reg->sources.find(key);
-        if (it != reg->sources.end() && !it->second.stream.is_valid()) object = it->second.object;
+// Requires the GIL, also to destroy it.
+class SourceSchema {
+   public:
+    SourceSchema(ArrowRegistry* reg, const std::string& key) {
+        std::optional<ArrowSource> source = reg->find(key);
+        if (source && !source->stream.is_valid()) {
+            if (std::optional<StatedSchema> stated = stated_schema(source->object)) {
+                holder_ = std::move(stated->capsule);
+                schema_ = stated->schema;
+                return;
+            }
+        }
+        SourceStream opened = source_stream(reg, key, /*consume=*/false);
+        if (opened.stream->get_schema(opened.stream, &owned_) != 0) {
+            throw_stream_error(opened.stream, "get_schema");
+        }
+        holder_ = std::move(opened.capsule);
+        schema_ = &owned_;
     }
-    if (object.is_valid() && stated_schema(object, out)) return;
-    ArrowArrayStream* stream = nullptr;
-    out.holder = source_stream(reg, key, /*consume=*/false, stream);
-    if (stream->get_schema(stream, &out.owned) != 0) throw_stream_error(stream, "get_schema");
-    out.schema = &out.owned;
-}
+    ~SourceSchema() {
+        if (owned_.release) owned_.release(&owned_);
+    }
+    SourceSchema(const SourceSchema&) = delete;
+    SourceSchema& operator=(const SourceSchema&) = delete;
+
+    ArrowSchema& get() { return *schema_; }
+
+   private:
+    nb::object holder_;    // the capsule the schema is borrowed from, or that of its stream
+    ArrowSchema owned_{};  // read off a stream, if the source stated none
+    ArrowSchema* schema_ = nullptr;
+};
 
 // Owns the original array, releasing it with every child when released itself.
 struct ProjectedArray {
@@ -269,9 +273,8 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
 
         // Only the schema is read here, since resolving the column types needs no data.
         // A one-shot source must keep its batches for the scan.
-        SourceSchema source;
-        source_schema(bind->reg, bind->key, source);
-        ArrowSchema& schema = *source.schema;
+        SourceSchema source(bind->reg, bind->key);
+        ArrowSchema& schema = source.get();
 
         const std::string failed =
             "ducky: failed to convert the Arrow schema of '" + bind->key + "': ";
@@ -333,7 +336,9 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
         auto state = std::make_unique<ArrowScanState>();
         ArrowScanState* s = state.get();
         // Fresh stream per execution, looked up again so a re-registered source is picked up.
-        s->capsule = source_stream(b->reg, b->key, /*consume=*/true, s->stream);
+        SourceStream opened = source_stream(b->reg, b->key, /*consume=*/true);
+        s->capsule = std::move(opened.capsule);
+        s->stream = opened.stream;
         ArrowSchema& schema = s->schema;
         if (s->stream->get_schema(s->stream, &schema) != 0) {
             throw_stream_error(s->stream, "get_schema");
@@ -456,13 +461,10 @@ void arrow_replacement_scan(duckdb_v2_replacement_scan_info_handle info,
         e.check(duckdb_v2_qname_get_part_count(name.get(), &parts, e.out()));
         e.check(duckdb_v2_qname_get_part(name.get(), parts - 1, &part, &length, e.out()));
         std::string key = lowercase(std::string(part, length));
-        {
-            std::lock_guard<std::mutex> lock(reg->mu);
-            if (reg->sources.find(key) == reg->sources.end()) return;
-        }
+        if (!reg->contains(key)) return;
 
-        const char* function = SCAN_FUNCTION;
-        idx_t function_length = std::strlen(SCAN_FUNCTION);
+        const char* function = kScanFunction;
+        idx_t function_length = std::strlen(kScanFunction);
         e.check(duckdb_v2_qname_create(&function, &function_length, 1, name.out(), e.out()));
         e.check(duckdb_v2_replacement_scan_set_function_name(info, name.get(), e.out()));
         duckdb_v2_factory_handle factory = nullptr;
@@ -483,35 +485,55 @@ bool is_one_shot(nb::handle obj) {
 }  // namespace
 
 ArrowRegistry::~ArrowRegistry() {
-    if (sources.empty() || !Py_IsInitialized()) return;
+    if (sources_.empty() || !Py_IsInitialized()) return;
     nb::gil_scoped_acquire gil;
-    sources.clear();
+    sources_.clear();
 }
 
-void register_arrow_source(ArrowRegistry& registry, const std::string& name, nb::object obj) {
+// A source that leaves the registry is destroyed after unlocking: its destructor may run Python
+// code that drops the GIL, and a scan on another thread takes the lock while it holds the GIL.
+
+void ArrowRegistry::put(const std::string& name, nb::object obj) {
     ArrowSource source;
     if (is_one_shot(obj)) {
         source.stream = obj.attr("__arrow_c_stream__")();
     } else {
         source.object = std::move(obj);
     }
-    // A replaced source is destroyed after unlocking: its destructor may run Python code that
-    // drops the GIL, and a scan on another thread takes the lock while it holds the GIL.
     std::string key = lowercase(name);
-    std::lock_guard<std::mutex> lock(registry.mu);
-    std::swap(registry.sources[key], source);
+    std::lock_guard<std::mutex> lock(mu_);
+    std::swap(sources_[key], source);
 }
 
-bool unregister_arrow_source(ArrowRegistry& registry, const std::string& name) {
-    // Destroyed after unlocking, as a replaced source is.
+bool ArrowRegistry::remove(const std::string& name) {
     ArrowSource dropped;
     std::string key = lowercase(name);
-    std::lock_guard<std::mutex> lock(registry.mu);
-    auto it = registry.sources.find(key);
-    if (it == registry.sources.end()) return false;
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = sources_.find(key);
+    if (it == sources_.end()) return false;
     dropped = std::move(it.value());
-    registry.sources.erase(it);
+    sources_.erase(it);
     return true;
+}
+
+void ArrowRegistry::clear() {
+    decltype(sources_) dropped;
+    std::lock_guard<std::mutex> lock(mu_);
+    dropped.swap(sources_);
+}
+
+bool ArrowRegistry::contains(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return sources_.find(key) != sources_.end();
+}
+
+std::optional<ArrowSource> ArrowRegistry::find(const std::string& key, bool consume) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = sources_.find(key);
+    if (it == sources_.end()) return std::nullopt;
+    ArrowSource found = it.value();
+    if (consume && found.stream.is_valid()) it.value().consumed = true;
+    return found;
 }
 
 namespace {
@@ -539,7 +561,7 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
     V2TableFunction f;
     check(duckdb_v2_table_function_create(factory, f.out(), err.out()));
     set_registry(reg, &duckdb_v2_table_function_set_user_data, f.get(), err, failed);
-    check(duckdb_v2_table_function_set_name(f.get(), SCAN_FUNCTION, std::strlen(SCAN_FUNCTION),
+    check(duckdb_v2_table_function_set_name(f.get(), kScanFunction, std::strlen(kScanFunction),
                                             err.out()));
     duckdb_v2_function_signature_handle sig = nullptr;
     check(duckdb_v2_table_function_get_signature(f.get(), &sig, err.out()));
@@ -564,7 +586,7 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
     {
         // Registration takes the client context lock.
         // Another thread's query may hold it while its Python callback waits for the GIL.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_connection_register_table_function(connection, f.get(), err.out());
     }
     check(code);
@@ -583,7 +605,7 @@ void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
     check(duckdb_v2_replacement_scan_set_callback(scan.get(), &arrow_replacement_scan, err.out()));
     DUCKDB_V2_ERROR code;
     {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code = duckdb_v2_connection_register_replacement_scan(connection, scan.get(), err.out());
     }
     check(code);
