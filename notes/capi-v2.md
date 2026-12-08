@@ -180,8 +180,8 @@ until then.
    - ~~Telling a table function's `count(*)` from a scan of its first
      column.~~ Upstream since `f8ed17cc`: a function that declares
      `DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY` is asked for that column when the
-     query reads none, and only sets the chunk's size. Ducky's Arrow scan does
-     not declare it yet, so it still converts a column it does not read.
+     query reads none, and only sets the chunk's size. Ducky's Arrow scan
+     declares it and counts the batches' rows.
    - Registering a filesystem without a C++ adapter.
    - A type id for SQLNULL. Only parsing `"NULL"` creates the type of an untyped
      NULL parameter, which takes the context lock and runs a transaction: about
@@ -229,8 +229,9 @@ batch with its own Arrow importer, outside the scan's lock. Windows are Arrow
 slices of the batch, so neither the importer nor `append_arrow`, which windows
 long batches the same way for the v1 appender, needs a vector slice. Against
 the v1 scan, string columns convert 3.4x faster and numeric scans match.
-`count(*)` converts one column it does not read: the scan does not declare the
-empty virtual column yet, so it is asked for its first column instead.
+`count(*)` converts nothing: the scan declares the empty virtual column, which
+DuckDB asks for when a query reads no column, and reports each batch's length.
+Over 5M rows whose first column is a string, it takes 1.2 ms instead of 5.5.
 
 v2 table functions let a prepared plan be reused, where v1 rebound on every
 execution, so a plan keeps the Arrow schema it was bound with. A ducky
