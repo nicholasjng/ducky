@@ -15,6 +15,7 @@
 #include "connection.hpp"
 #include "duckdb.h"
 #include "function.hpp"
+#include "pending.hpp"
 #include "prepared.hpp"
 #include "result.hpp"
 #include "table.hpp"
