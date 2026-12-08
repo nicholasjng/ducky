@@ -135,6 +135,28 @@ duckdb_v2_logical_type_handle sqlnull_type(duckdb_v2_factory_handle factory) {
     return expected;
 }
 
+// One value being created: the handle the C API fills and the error it reports.
+class Binding {
+   public:
+    // `idx` is the parameter's 1-based position, for the error.
+    explicit Binding(idx_t idx) : idx_(idx) {}
+
+    duckdb_v2_value_handle* out() { return &out_; }
+    duckdb_v2_error_info_handle* err() { return err_.out(); }
+    // The value a create call made, or its error.
+    V2Value made(DUCKDB_V2_ERROR code) {
+        V2Value value(out_);
+        out_ = nullptr;
+        err_.check(code, "ducky: failed to bind parameter " + std::to_string(idx_) + ": ");
+        return value;
+    }
+
+   private:
+    idx_t idx_;
+    duckdb_v2_value_handle out_ = nullptr;
+    V2Error err_;
+};
+
 }  // namespace
 
 V2Parameters::V2Parameters(duckdb_v2_factory_handle factory, nb::handle parameters,
@@ -218,77 +240,49 @@ DUCKDB_V2_ERROR V2Parameters::convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID p
     return duckdb_v2_value_create_bigint(factory_, v, out, err);
 }
 
-V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned) {
-    const BindTypes& T = bind_types();
-    // Every branch below creates the value in `out` and returns it through `made`.
-    duckdb_v2_value_handle out = nullptr;
-    V2Error err;
-    auto made = [&](DUCKDB_V2_ERROR code) {
-        V2Value value(out);
-        err.check(code, "ducky: failed to bind parameter " + std::to_string(idx) + ": ");
-        return value;
-    };
+V2Value V2Parameters::convert_none(idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned) {
+    Binding b(idx);
+    // A NULL of the type the plan assumed lets the plan be reused, as for ints and floats.
+    // An untyped NULL makes DuckDB bind the statement again, which doubles a small INSERT.
+    // Types that need parameters (DECIMAL, LIST) have no type by id, so they stay untyped.
+    V2LogicalType typed;
+    if (planned != DUCKDB_V2_LOGICAL_TYPE_ID_INVALID &&
+        duckdb_v2_factory_create_type_from_id(factory_, planned, nullptr, nullptr, nullptr, 0,
+                                              typed.out(), nullptr) == DUCKDB_V2_ERROR_NONE &&
+        typed) {
+        return b.made(duckdb_v2_value_create_null(factory_, typed.get(), b.out(), b.err()));
+    }
+    // Untyped, as duckdb_bind_null binds it, since no type id creates SQLNULL.
+    return b.made(duckdb_v2_value_create_null(factory_, sqlnull_type(factory_), b.out(), b.err()));
+}
 
-    if (value.is_none()) {
-        // A NULL of the type the plan assumed lets the plan be reused, as for ints and floats.
-        // An untyped NULL makes DuckDB bind the statement again, which doubles a small INSERT.
-        // Types that need parameters (DECIMAL, LIST) have no type by id, so they stay untyped.
-        V2LogicalType typed;
-        if (planned != DUCKDB_V2_LOGICAL_TYPE_ID_INVALID &&
-            duckdb_v2_factory_create_type_from_id(factory_, planned, nullptr, nullptr, nullptr, 0,
-                                                  typed.out(), nullptr) == DUCKDB_V2_ERROR_NONE &&
-            typed) {
-            return made(duckdb_v2_value_create_null(factory_, typed.get(), &out, err.out()));
-        }
-        // Untyped, as duckdb_bind_null binds it, since no type id creates SQLNULL.
-        return made(duckdb_v2_value_create_null(factory_, sqlnull_type(factory_), &out, err.out()));
+V2Value V2Parameters::convert_integer(nb::handle value, idx_t idx,
+                                      DUCKDB_V2_LOGICAL_TYPE_ID planned) {
+    Binding b(idx);
+    int64_t v = PyLong_AsLongLong(value.ptr());
+    if (v != -1 || !PyErr_Occurred()) {
+        return b.made(convert_int(v, planned, b.out(), b.err()));
     }
-    if (nb::isinstance<nb::bool_>(value)) {
-        return made(duckdb_v2_value_create_bool(factory_, nb::cast<bool>(value), &out, err.out()));
+    PyErr_Clear();
+    bool negative = PyObject_RichCompareBool(value.ptr(), nb::int_(0).ptr(), Py_LT) == 1;
+    Int128 wide = py_long_to_int128(value, /*is_signed=*/negative);
+    if (negative) {
+        duckdb_v2_hugeint_t h{wide.lo, static_cast<int64_t>(wide.hi)};
+        return b.made(duckdb_v2_value_create_hugeint(factory_, &h, b.out(), b.err()));
     }
-    if (nb::isinstance<nb::int_>(value)) {
-        int64_t v = PyLong_AsLongLong(value.ptr());
-        if (v != -1 || !PyErr_Occurred()) {
-            return made(convert_int(v, planned, &out, err.out()));
-        }
-        PyErr_Clear();
-        bool negative = PyObject_RichCompareBool(value.ptr(), nb::int_(0).ptr(), Py_LT) == 1;
-        Int128 wide = py_long_to_int128(value, /*is_signed=*/negative);
-        if (negative) {
-            duckdb_v2_hugeint_t h{wide.lo, static_cast<int64_t>(wide.hi)};
-            return made(duckdb_v2_value_create_hugeint(factory_, &h, &out, err.out()));
-        }
-        duckdb_v2_uhugeint_t h{wide.lo, wide.hi};
-        return made(duckdb_v2_value_create_uhugeint(factory_, &h, &out, err.out()));
-    }
-    if (nb::isinstance<nb::float_>(value)) {
-        double v = nb::cast<double>(value);
-        if (planned == DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT) {
-            return made(
-                duckdb_v2_value_create_float(factory_, static_cast<float>(v), &out, err.out()));
-        }
-        return made(duckdb_v2_value_create_double(factory_, v, &out, err.out()));
-    }
-    if (nb::isinstance<nb::str>(value)) {
-        Py_ssize_t size = 0;
-        const char* data = PyUnicode_AsUTF8AndSize(value.ptr(), &size);
-        if (!data) throw nb::python_error();
-        return made(duckdb_v2_value_create_varchar(factory_, data, static_cast<idx_t>(size), &out,
-                                                   err.out()));
-    }
-    if (nb::isinstance<nb::bytes>(value)) {
-        char* data = nullptr;
-        Py_ssize_t size = 0;
-        if (PyBytes_AsStringAndSize(value.ptr(), &data, &size) != 0) throw nb::python_error();
-        return made(
-            duckdb_v2_value_create_blob(factory_, data, static_cast<idx_t>(size), &out, err.out()));
-    }
-    // datetime.datetime is a subclass of datetime.date, so check it first.
+    duckdb_v2_uhugeint_t h{wide.lo, wide.hi};
+    return b.made(duckdb_v2_value_create_uhugeint(factory_, &h, b.out(), b.err()));
+}
+
+// A datetime, date, time or timedelta.
+V2Value V2Parameters::convert_temporal(nb::handle value, idx_t idx) {
+    // datetime.datetime is a subclass of datetime.date, so it is checked first.
     PyObject* raw = value.ptr();
+    Binding b(idx);
     if (PyDateTime_Check(raw)) {
         if (!value.attr("tzinfo").is_none()) {
-            return made(duckdb_v2_value_create_timestamp_tz(
-                factory_, aware_datetime_to_utc_micros(value), &out, err.out()));
+            return b.made(duckdb_v2_value_create_timestamp_tz(
+                factory_, aware_datetime_to_utc_micros(value), b.out(), b.err()));
         }
         duckdb_timestamp_struct s{};
         s.date.year = PyDateTime_GET_YEAR(raw);
@@ -298,15 +292,16 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         s.time.min = static_cast<int8_t>(PyDateTime_DATE_GET_MINUTE(raw));
         s.time.sec = static_cast<int8_t>(PyDateTime_DATE_GET_SECOND(raw));
         s.time.micros = PyDateTime_DATE_GET_MICROSECOND(raw);
-        return made(duckdb_v2_value_create_timestamp(factory_, duckdb_to_timestamp(s).micros, &out,
-                                                     err.out()));
+        return b.made(duckdb_v2_value_create_timestamp(factory_, duckdb_to_timestamp(s).micros,
+                                                       b.out(), b.err()));
     }
     if (PyDate_Check(raw)) {
         duckdb_date_struct s{};
         s.year = PyDateTime_GET_YEAR(raw);
         s.month = static_cast<int8_t>(PyDateTime_GET_MONTH(raw));
         s.day = static_cast<int8_t>(PyDateTime_GET_DAY(raw));
-        return made(duckdb_v2_value_create_date(factory_, duckdb_to_date(s).days, &out, err.out()));
+        return b.made(
+            duckdb_v2_value_create_date(factory_, duckdb_to_date(s).days, b.out(), b.err()));
     }
     if (PyTime_Check(raw)) {
         duckdb_time_struct s{};
@@ -319,73 +314,117 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
             // An aware time keeps its offset as TIME WITH TIME ZONE.
             int32_t seconds = static_cast<int32_t>(PyDateTime_DELTA_GET_DAYS(offset.ptr()) * 86400 +
                                                    PyDateTime_DELTA_GET_SECONDS(offset.ptr()));
-            return made(duckdb_v2_value_create_time_tz(
-                factory_, duckdb_create_time_tz(duckdb_to_time(s).micros, seconds).bits, &out,
-                err.out()));
+            return b.made(duckdb_v2_value_create_time_tz(
+                factory_, duckdb_create_time_tz(duckdb_to_time(s).micros, seconds).bits, b.out(),
+                b.err()));
         }
-        return made(
-            duckdb_v2_value_create_time(factory_, duckdb_to_time(s).micros, &out, err.out()));
+        return b.made(
+            duckdb_v2_value_create_time(factory_, duckdb_to_time(s).micros, b.out(), b.err()));
     }
-    if (PyDelta_Check(raw)) {
-        int64_t seconds = PyDateTime_DELTA_GET_SECONDS(raw);
-        duckdb_v2_interval_t iv{0, PyDateTime_DELTA_GET_DAYS(raw),
-                                seconds * 1000000 + PyDateTime_DELTA_GET_MICROSECONDS(raw)};
-        return made(duckdb_v2_value_create_interval(factory_, &iv, &out, err.out()));
+    int64_t seconds = PyDateTime_DELTA_GET_SECONDS(raw);
+    duckdb_v2_interval_t iv{0, PyDateTime_DELTA_GET_DAYS(raw),
+                            seconds * 1000000 + PyDateTime_DELTA_GET_MICROSECONDS(raw)};
+    return b.made(duckdb_v2_value_create_interval(factory_, &iv, b.out(), b.err()));
+}
+
+// DuckDB picks the elements' common type, as it does for a SQL list literal.
+V2Value V2Parameters::convert_list(nb::handle value, idx_t idx) {
+    Binding b(idx);
+    V2Values children;
+    for (nb::handle item : value) {
+        children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
+    }
+    // An empty list has no element to take its type from.
+    duckdb_v2_logical_type_handle child_type = nullptr;
+    if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
+    return b.made(duckdb_v2_value_create_list(
+        factory_, child_type, children.empty() ? nullptr : children.data(),
+        static_cast<idx_t>(children.size()), b.out(), b.err()));
+}
+
+// A dict binds as a STRUCT.
+V2Value V2Parameters::convert_struct(nb::handle value, idx_t idx) {
+    Binding b(idx);
+    std::vector<std::string> names;
+    V2Values children;
+    for (auto [key, item] : nb::borrow<nb::dict>(value)) {
+        if (!nb::isinstance<nb::str>(key)) {
+            throw DuckyError(
+                "ducky: a dict parameter binds as a STRUCT and needs str keys "
+                "(position " +
+                std::to_string(idx) + ")");
+        }
+        names.push_back(nb::cast<std::string>(key));
+        children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
+    }
+    std::vector<const char*> name_ptrs;
+    std::vector<idx_t> name_lengths;
+    for (const std::string& name : names) {
+        name_ptrs.push_back(name.data());
+        name_lengths.push_back(static_cast<idx_t>(name.size()));
+    }
+    bool empty = names.empty();
+    return b.made(duckdb_v2_value_create_struct(
+        factory_, empty ? nullptr : name_ptrs.data(), empty ? nullptr : name_lengths.data(),
+        empty ? nullptr : children.data(), static_cast<idx_t>(names.size()), b.out(), b.err()));
+}
+
+V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned) {
+    if (value.is_none()) return convert_none(idx, planned);
+    const BindTypes& T = bind_types();
+    Binding b(idx);
+    if (nb::isinstance<nb::bool_>(value)) {
+        return b.made(
+            duckdb_v2_value_create_bool(factory_, nb::cast<bool>(value), b.out(), b.err()));
+    }
+    if (nb::isinstance<nb::int_>(value)) return convert_integer(value, idx, planned);
+    if (nb::isinstance<nb::float_>(value)) {
+        double v = nb::cast<double>(value);
+        if (planned == DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT) {
+            return b.made(
+                duckdb_v2_value_create_float(factory_, static_cast<float>(v), b.out(), b.err()));
+        }
+        return b.made(duckdb_v2_value_create_double(factory_, v, b.out(), b.err()));
+    }
+    if (nb::isinstance<nb::str>(value)) {
+        Py_ssize_t size = 0;
+        const char* data = PyUnicode_AsUTF8AndSize(value.ptr(), &size);
+        if (!data) throw nb::python_error();
+        return b.made(duckdb_v2_value_create_varchar(factory_, data, static_cast<idx_t>(size),
+                                                     b.out(), b.err()));
+    }
+    if (nb::isinstance<nb::bytes>(value)) {
+        char* data = nullptr;
+        Py_ssize_t size = 0;
+        if (PyBytes_AsStringAndSize(value.ptr(), &data, &size) != 0) throw nb::python_error();
+        return b.made(duckdb_v2_value_create_blob(factory_, data, static_cast<idx_t>(size), b.out(),
+                                                  b.err()));
+    }
+    PyObject* raw = value.ptr();
+    if (PyDate_Check(raw) || PyTime_Check(raw) || PyDelta_Check(raw)) {
+        return convert_temporal(value, idx);
     }
     if (nb::isinstance(value, T.decimal)) {
         std::optional<duckdb_decimal> d = decimal_parts(value, idx);
         if (!d) {
-            return made(duckdb_v2_value_create_double(factory_, nb::cast<double>(nb::float_(value)),
-                                                      &out, err.out()));
+            return b.made(duckdb_v2_value_create_double(
+                factory_, nb::cast<double>(nb::float_(value)), b.out(), b.err()));
         }
         duckdb_v2_hugeint_t h{d->value.lower, d->value.upper};
-        return made(
-            duckdb_v2_value_create_decimal(factory_, &h, d->width, d->scale, &out, err.out()));
+        return b.made(
+            duckdb_v2_value_create_decimal(factory_, &h, d->width, d->scale, b.out(), b.err()));
     }
     if (nb::isinstance(value, T.uuid)) {
         // UUID.int is unsigned, but storage flips its top bit so UUIDs sort as signed integers.
         Int128 id = py_long_to_int128(value.attr("int"), /*is_signed=*/false);
         duckdb_v2_hugeint_t h{id.lo,
                               static_cast<int64_t>(id.hi ^ (static_cast<uint64_t>(1) << 63))};
-        return made(duckdb_v2_value_create_uuid(factory_, &h, &out, err.out()));
+        return b.made(duckdb_v2_value_create_uuid(factory_, &h, b.out(), b.err()));
     }
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
-        // DuckDB picks the elements' common type, as it does for a SQL list literal.
-        V2Values children;
-        for (nb::handle item : value) {
-            children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
-        }
-        // An empty list has no element to take its type from.
-        duckdb_v2_logical_type_handle child_type = nullptr;
-        if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
-        return made(duckdb_v2_value_create_list(
-            factory_, child_type, children.empty() ? nullptr : children.data(),
-            static_cast<idx_t>(children.size()), &out, err.out()));
+        return convert_list(value, idx);
     }
-    if (nb::isinstance<nb::dict>(value)) {
-        std::vector<std::string> names;
-        V2Values children;
-        for (auto [key, item] : nb::borrow<nb::dict>(value)) {
-            if (!nb::isinstance<nb::str>(key)) {
-                throw DuckyError(
-                    "ducky: a dict parameter binds as a STRUCT and needs str keys "
-                    "(position " +
-                    std::to_string(idx) + ")");
-            }
-            names.push_back(nb::cast<std::string>(key));
-            children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
-        }
-        std::vector<const char*> name_ptrs;
-        std::vector<idx_t> name_lengths;
-        for (const std::string& name : names) {
-            name_ptrs.push_back(name.data());
-            name_lengths.push_back(static_cast<idx_t>(name.size()));
-        }
-        bool empty = names.empty();
-        return made(duckdb_v2_value_create_struct(
-            factory_, empty ? nullptr : name_ptrs.data(), empty ? nullptr : name_lengths.data(),
-            empty ? nullptr : children.data(), static_cast<idx_t>(names.size()), &out, err.out()));
-    }
+    if (nb::isinstance<nb::dict>(value)) return convert_struct(value, idx);
     // .item() below only unboxes scalars, so an array goes through tolist().
     if (nb::hasattr(value, "tolist") && nb::hasattr(value, "ndim") &&
         nb::cast<int>(value.attr("ndim")) > 0) {

@@ -28,6 +28,11 @@ class V2Parameters {
     // `idx` is 1-based.
     // Ints and floats take the type `planned` names when they fit it, else BIGINT and DOUBLE.
     V2Value convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
+    V2Value convert_none(idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
+    V2Value convert_integer(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYPE_ID planned);
+    V2Value convert_temporal(nb::handle value, idx_t idx);
+    V2Value convert_list(nb::handle value, idx_t idx);
+    V2Value convert_struct(nb::handle value, idx_t idx);
     DUCKDB_V2_ERROR convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID planned,
                                 duckdb_v2_value_handle* out, duckdb_v2_error_info_handle* err);
 
