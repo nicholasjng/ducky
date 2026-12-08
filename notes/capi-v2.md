@@ -1,6 +1,6 @@
 # DuckDB C API v2
 
-*Reviewed 2026-12-01 against DuckDB `6cbf0a37`.*
+*Reviewed 2026-12-08 against DuckDB `f8ed17cc`.*
 
 DuckDB C API v2 is a redesigned C interface in `duckdb_v2.h`. Its version is
 independent of the DuckDB engine version: a DuckDB 2.1 development build can
@@ -37,6 +37,9 @@ declaration, and the surface keeps changing: `duckdb_v2_str` parameters were
 removed on 2026-11-05, and between `5c8008b4` and `6cbf0a37` a table function's
 scan callbacks moved to a data source (70 functions renamed) and `names`
 arrays became `const char *const *`. The header grew from 655 to 765 functions.
+Between `6cbf0a37` and `f8ed17cc` no function ducky calls changed. A cast
+function now wraps a scalar function (`cast_function_set_function`) instead of
+having an exec callback of its own, and twelve functions were added.
 
 Ducky statically links its pinned DuckDB revision, so it can compile against
 the unstable surface, but each pin bump may break v2 code. V1 remains supported
@@ -116,6 +119,9 @@ and `Pool` create (see [capi-gaps.md](capi-gaps.md)).
   a thread-safe progress snapshot (`connection_progress_get`), scalar functions
   whose return type depends on their arguments (a resolve types callback),
   `vector_cast` and `value_cast` with SQL `CAST` and `TRY_CAST` semantics,
+  `context_interrupt_check` for a callback that runs long enough to need
+  cancelling, argument monotonicity for scalar functions, which lets the
+  optimizer turn a filter on the result into one on the argument,
   generated-column introspection (covered for v1 by
   `patches/0004-capi-column-is-generated.patch`), multi-file reader functions,
   and filesystem path helpers such as glob.
@@ -171,8 +177,11 @@ until then.
 8. **Smaller ones.**
    - A vector reference to an offset and count of another vector, for
      zero-copy windows of a chunk. Ducky windows through the Arrow importer.
-   - Telling a table function's `count(*)` from a scan of its first column.
-     Ducky's Arrow scan converts a column it does not read.
+   - ~~Telling a table function's `count(*)` from a scan of its first
+     column.~~ Upstream since `f8ed17cc`: a function that declares
+     `DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY` is asked for that column when the
+     query reads none, and only sets the chunk's size. Ducky's Arrow scan does
+     not declare it yet, so it still converts a column it does not read.
    - Registering a filesystem without a C++ adapter.
    - A type id for SQLNULL. Only parsing `"NULL"` creates the type of an untyped
      NULL parameter, which takes the context lock and runs a transaction: about
@@ -220,8 +229,8 @@ batch with its own Arrow importer, outside the scan's lock. Windows are Arrow
 slices of the batch, so neither the importer nor `append_arrow`, which windows
 long batches the same way for the v1 appender, needs a vector slice. Against
 the v1 scan, string columns convert 3.4x faster and numeric scans match.
-`count(*)` converts one column it does not read, since a v2 table function
-cannot tell that projection from a scan of its first column.
+`count(*)` converts one column it does not read: the scan does not declare the
+empty virtual column yet, so it is asked for its first column instead.
 
 v2 table functions let a prepared plan be reused, where v1 rebound on every
 execution, so a plan keeps the Arrow schema it was bound with. A ducky
