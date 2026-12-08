@@ -15,7 +15,7 @@
 #include "arrow_abi.h"
 #include "chunk.hpp"
 #include "ducky.hpp"
-#include "function.hpp"
+#include "types.hpp"
 
 using nb::literals::operator""_a;
 

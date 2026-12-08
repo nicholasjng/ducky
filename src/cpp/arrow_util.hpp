@@ -31,6 +31,16 @@ struct ArrayRelease {
     }
 };
 
+// Releases whichever halves still own data at scope exit, e.g. on an exception.
+struct ArrowPair {
+    ArrowSchema schema{};
+    ArrowArray array{};
+    ~ArrowPair() {
+        if (schema.release) schema.release(&schema);
+        if (array.release) array.release(&array);
+    }
+};
+
 // Filled through `&guard.schema` as an out-parameter.
 struct ConvertedSchemaRelease {
     duckdb_arrow_converted_schema schema = nullptr;

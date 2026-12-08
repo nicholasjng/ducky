@@ -13,8 +13,8 @@
 #include "arrow_util.hpp"
 #include "connection.hpp"
 #include "ducky.hpp"
-#include "function.hpp"
 #include "py_datetime.hpp"
+#include "types.hpp"
 
 namespace {
 
