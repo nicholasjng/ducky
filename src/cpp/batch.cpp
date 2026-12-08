@@ -14,6 +14,8 @@
 #include "gil.hpp"
 #include "pyarrow.hpp"
 
+namespace ducky {
+
 // Batch functions: a table function over a table argument, FROM f((SELECT ...)).
 // DuckDB runs it as an operator, which receives the table chunk by chunk.
 // The callable maps each chunk, as a RecordBatch, to any number of rows of the declared columns.
@@ -295,3 +297,5 @@ void create_batch_function(Connection& con, const std::string& name, nb::callabl
     check(code);
     handle->state->invalidate_plans();
 }
+
+}  // namespace ducky

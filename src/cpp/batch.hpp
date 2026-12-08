@@ -4,7 +4,9 @@
 
 #include <string>
 
-namespace nb = nanobind;
+#include "nb.hpp"
+
+namespace ducky {
 
 class Connection;
 
@@ -12,3 +14,5 @@ class Connection;
 // of `columns`.
 void create_batch_function(Connection& con, const std::string& name, nb::callable fn,
                            nb::object columns);
+
+}  // namespace ducky

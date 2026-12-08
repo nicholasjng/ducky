@@ -18,6 +18,8 @@
 #include "py_datetime.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 namespace {
 
 // Always destroys the error data, so callers cannot leak it on either path.
@@ -824,3 +826,5 @@ void Appender::append_arrow(nb::object source) {
             "(__arrow_c_stream__ or __arrow_c_array__)");
     }
 }
+
+}  // namespace ducky

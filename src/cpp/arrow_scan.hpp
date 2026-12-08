@@ -9,9 +9,10 @@
 #include <string>
 
 #include "duckdb.h"
+#include "nb.hpp"
 #include "v2.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 struct ArrowSource {
     // Reusable sources (tables, data frames) are re-streamed for every scan.
@@ -74,3 +75,5 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
 // gets its own.
 void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
                                     const std::shared_ptr<ArrowRegistry>& registry);
+
+}  // namespace ducky

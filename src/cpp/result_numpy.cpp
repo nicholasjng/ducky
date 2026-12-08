@@ -16,6 +16,8 @@
 #include "result_internal.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 // A Result's columns as NumPy arrays.
 
 namespace {
@@ -550,3 +552,5 @@ nb::object Result::to_numpy(nb::object columns) {
     }
     return out;
 }
+
+}  // namespace ducky

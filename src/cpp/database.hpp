@@ -13,6 +13,8 @@
 #include "gil.hpp"
 #include "v2.hpp"
 
+namespace ducky {
+
 class DatabaseState;
 
 // A Python object the database's state owns for one registered function.
@@ -183,3 +185,5 @@ class RunningQuery {
    private:
     DuckDBHandle* handle_;
 };
+
+}  // namespace ducky

@@ -12,8 +12,9 @@
 
 #include "database.hpp"
 #include "duckdb.h"
+#include "nb.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 // Schema shared by every chunk of a result.
 struct ChunkSchema {
@@ -86,3 +87,5 @@ class Chunk {
     std::shared_ptr<DuckDBHandle> handle_;
     idx_t size_;
 };
+
+}  // namespace ducky

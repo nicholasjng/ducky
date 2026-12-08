@@ -20,6 +20,8 @@
 #include "profile.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 namespace {
 
 void arrow_stream_capsule_destructor(PyObject* capsule) {
@@ -673,3 +675,5 @@ nb::object Connection::columns() const {
     if (!last_result_) return nb::none();
     return nb::cast(last_result_->column_names());
 }
+
+}  // namespace ducky

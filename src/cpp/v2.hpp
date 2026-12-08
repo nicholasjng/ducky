@@ -15,6 +15,8 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
+namespace ducky {
+
 // The process's C API v2 environment.
 // Never destroyed: instances can outlive any module-level owner, and it refuses to go before them.
 inline duckdb_v2_environment_handle v2_environment() {
@@ -285,3 +287,5 @@ inline void set_row_null(duckdb_v2_vector_handle vector, uint64_t*& validity, id
     }
     validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
 }
+
+}  // namespace ducky

@@ -9,6 +9,8 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
+namespace ducky {
+
 namespace {
 
 // Renders values as v1 did, so existing profile readers parse them unchanged.
@@ -115,3 +117,5 @@ nb::object profile_tree(duckdb_v2_connection_handle con) {
     }
     return profile_node(nb::dict(), std::move(children));
 }
+
+}  // namespace ducky

@@ -5,10 +5,11 @@
 #include <string>
 #include <vector>
 
+#include "nb.hpp"
 #include "prepared.hpp"
 #include "v2.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 // v2 binds values at execution, so each execution converts its own and none carry over.
 class V2Parameters {
@@ -36,3 +37,5 @@ class V2Parameters {
     std::vector<idx_t> name_lengths_;
     V2Values values_;
 };
+
+}  // namespace ducky

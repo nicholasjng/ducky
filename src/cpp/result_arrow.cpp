@@ -12,6 +12,8 @@
 #include "result.hpp"
 #include "result_internal.hpp"
 
+namespace ducky {
+
 // A Result as an Arrow C stream.
 
 namespace {
@@ -306,3 +308,5 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
     }
     return nb::steal(capsule);
 }
+
+}  // namespace ducky

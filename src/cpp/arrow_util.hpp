@@ -6,6 +6,8 @@
 #include "arrow_abi.h"
 #include "duckdb.h"
 
+namespace ducky {
+
 // Releases owned Arrow C structs on scope exit, including on exceptions.
 struct SchemaRelease {
     ArrowSchema* s;
@@ -80,3 +82,5 @@ inline ArrowArray window_of(const std::shared_ptr<ArrowArray>& batch, idx_t offs
     view.release = release_window;
     return view;
 }
+
+}  // namespace ducky

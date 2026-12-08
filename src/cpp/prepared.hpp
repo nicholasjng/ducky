@@ -10,10 +10,11 @@
 #include <vector>
 
 #include "database.hpp"
+#include "nb.hpp"
 #include "result.hpp"
 #include "v2.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 // Unknown values fall back to "UNKNOWN".
 inline const char* statement_type_name(DUCKDB_V2_STATEMENT_TYPE type) {
@@ -174,3 +175,5 @@ class PreparedStatement {
     // Executions release the GIL, so nb::lock_self alone doesn't keep close() or a re-prepare out.
     mutable std::mutex mu_;
 };
+
+}  // namespace ducky

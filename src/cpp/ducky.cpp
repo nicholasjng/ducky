@@ -21,7 +21,8 @@
 #include "result.hpp"
 #include "table.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
+
 using nb::literals::operator""_a;
 
 namespace {
@@ -705,7 +706,7 @@ void bind_module_functions(nb::module_& m) {
 
 }  // namespace
 
-NB_MODULE(_core, m) {
+void init_module(nb::module_& m) {
     m.doc() = "ducky: tiny nanobind bindings for the DuckDB C API";
     m.attr("__duckdb_version__") = duckdb_library_version();
 
@@ -725,3 +726,7 @@ NB_MODULE(_core, m) {
     bind_connection(m);
     bind_module_functions(m);
 }
+
+}  // namespace ducky
+
+NB_MODULE(_core, m) { ducky::init_module(m); }

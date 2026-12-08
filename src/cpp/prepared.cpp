@@ -13,6 +13,8 @@
 #include "parameters.hpp"
 #include "types.hpp"
 
+namespace ducky {
+
 namespace {
 
 class ParsedStatement {
@@ -273,3 +275,5 @@ void PreparedStatement::close() {
     stmt_.reset();
     handle_.reset();
 }
+
+}  // namespace ducky

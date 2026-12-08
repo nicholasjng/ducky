@@ -14,7 +14,7 @@
 #include "ducky.hpp"
 #include "gil.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 namespace {
 
@@ -610,3 +610,5 @@ void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
     }
     check(code);
 }
+
+}  // namespace ducky

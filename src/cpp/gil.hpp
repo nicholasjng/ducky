@@ -6,7 +6,9 @@
 #include <mutex>
 #include <utility>
 
-namespace nb = nanobind;
+#include "nb.hpp"
+
+namespace ducky {
 
 // Helpers for code that runs with and without the GIL.
 
@@ -59,3 +61,5 @@ inline std::unique_lock<std::mutex> lock_releasing_gil(std::mutex& mu) {
     }
     return lock;
 }
+
+}  // namespace ducky

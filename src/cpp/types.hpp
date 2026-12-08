@@ -8,9 +8,10 @@
 #include <vector>
 
 #include "duckdb.h"
+#include "nb.hpp"
 #include "v2.hpp"
 
-namespace nb = nanobind;
+namespace ducky {
 
 // "UNKNOWN" for a type this build does not name.
 const char* duckdb_type_name(duckdb_type type);
@@ -55,3 +56,5 @@ struct StructDtypes {
     nb::object interval;  // dtype([('months','<i4'),('days','<i4'),('micros','<i8')])
 };
 const StructDtypes& struct_dtypes();
+
+}  // namespace ducky
