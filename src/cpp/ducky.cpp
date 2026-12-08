@@ -19,7 +19,7 @@
 #include "table.hpp"
 
 namespace nb = nanobind;
-using namespace nb::literals;
+using nb::literals::operator""_a;
 
 namespace {
 
@@ -148,8 +148,8 @@ int connection_tp_clear(PyObject* self) {
 }
 
 PyType_Slot connection_slots[] = {
-    {Py_tp_traverse, (void*)connection_tp_traverse},
-    {Py_tp_clear, (void*)connection_tp_clear},
+    {Py_tp_traverse, reinterpret_cast<void*>(connection_tp_traverse)},
+    {Py_tp_clear, reinterpret_cast<void*>(connection_tp_clear)},
     {0, nullptr},
 };
 
@@ -159,7 +159,7 @@ NB_MODULE(_core, m) {
     m.doc() = "ducky: tiny nanobind bindings for the DuckDB C API";
     m.attr("__duckdb_version__") = duckdb_library_version();
 
-    // NOLINTNEXTLINE(bugprone-unused-raii)
+    // NOLINTNEXTLINE(bugprone-unused-raii,bugprone-throw-keyword-missing)
     nb::exception<DuckyError>(m, "Error");
 
     nb::class_<DefaultSentinel>(

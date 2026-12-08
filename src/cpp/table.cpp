@@ -37,21 +37,21 @@ nb::object value_to_python(duckdb_v2_factory_handle factory, duckdb_v2_value_han
         case DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN:
             return nb::bool_(get(duckdb_v2_value_get_bool, false));
         case DUCKDB_V2_LOGICAL_TYPE_ID_TINYINT:
-            return nb::int_(get(duckdb_v2_value_get_tinyint, (int8_t)0));
+            return nb::int_(get(duckdb_v2_value_get_tinyint, static_cast<int8_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_SMALLINT:
-            return nb::int_(get(duckdb_v2_value_get_smallint, (int16_t)0));
+            return nb::int_(get(duckdb_v2_value_get_smallint, static_cast<int16_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER:
-            return nb::int_(get(duckdb_v2_value_get_int, (int32_t)0));
+            return nb::int_(get(duckdb_v2_value_get_int, static_cast<int32_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT:
-            return nb::int_(get(duckdb_v2_value_get_bigint, (int64_t)0));
+            return nb::int_(get(duckdb_v2_value_get_bigint, static_cast<int64_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_UTINYINT:
-            return nb::int_(get(duckdb_v2_value_get_utinyint, (uint8_t)0));
+            return nb::int_(get(duckdb_v2_value_get_utinyint, static_cast<uint8_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_USMALLINT:
-            return nb::int_(get(duckdb_v2_value_get_usmallint, (uint16_t)0));
+            return nb::int_(get(duckdb_v2_value_get_usmallint, static_cast<uint16_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_UINTEGER:
-            return nb::int_(get(duckdb_v2_value_get_uint, (uint32_t)0));
+            return nb::int_(get(duckdb_v2_value_get_uint, static_cast<uint32_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_UBIGINT:
-            return nb::int_(get(duckdb_v2_value_get_ubigint, (uint64_t)0));
+            return nb::int_(get(duckdb_v2_value_get_ubigint, static_cast<uint64_t>(0)));
         case DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT:
         case DUCKDB_V2_LOGICAL_TYPE_ID_DOUBLE:
             return nb::float_(get(duckdb_v2_value_get_double, 0.0));
@@ -139,9 +139,9 @@ struct OutColumn {
 // Sized explicitly, since the bytes may include NULs.
 void write_bytes(OutColumn& col, idx_t row, const char* bytes, size_t size) {
     if (size > UINT32_MAX) throw DuckyError("ducky: string value is too long");
-    duckdb_v2_bytes& out = ((duckdb_v2_bytes*)col.data)[row];
+    duckdb_v2_bytes& out = (static_cast<duckdb_v2_bytes*>(col.data))[row];
     if (size <= DUCKDB_V2_BYTES_INLINE_LENGTH) {
-        out.value.inlined.length = (uint32_t)size;
+        out.value.inlined.length = static_cast<uint32_t>(size);
         std::memset(out.value.inlined.inlined, 0, sizeof(out.value.inlined.inlined));
         std::memcpy(out.value.inlined.inlined, bytes, size);
         return;
@@ -151,9 +151,9 @@ void write_bytes(OutColumn& col, idx_t row, const char* bytes, size_t size) {
     uint8_t* stored = nullptr;
     e.check(duckdb_v2_arena_allocate(col.arena, size, &stored, e.out()));
     std::memcpy(stored, bytes, size);
-    out.value.pointer.length = (uint32_t)size;
+    out.value.pointer.length = static_cast<uint32_t>(size);
     std::memcpy(out.value.pointer.prefix, bytes, sizeof(out.value.pointer.prefix));
-    out.value.pointer.ptr = (char*)stored;
+    out.value.pointer.ptr = reinterpret_cast<char*>(stored);
 }
 
 void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
@@ -162,7 +162,7 @@ void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
             V2Error e;
             e.check(duckdb_v2_vector_flat_get_validity_mutable(col.vector, &col.validity, e.out()));
         }
-        col.validity[row / 64] &= ~((uint64_t)1 << (row % 64));
+        col.validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
         return;
     }
 
@@ -179,44 +179,50 @@ void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
         Py_ssize_t size = 0;
         const char* s = PyUnicode_AsUTF8AndSize(val.ptr(), &size);
         if (!s) throw nb::python_error();
-        write_bytes(col, row, s, (size_t)size);
+        write_bytes(col, row, s, static_cast<size_t>(size));
         return;
     }
 
     void* data = col.data;
     switch (col.type) {
         case DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN:
-            ((bool*)data)[row] = nb::cast<bool>(val);
+            (static_cast<bool*>(data))[row] = nb::cast<bool>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_TINYINT:
-            ((int8_t*)data)[row] = (int8_t)checked_signed(val, INT8_MIN, INT8_MAX, "TINYINT");
+            (static_cast<int8_t*>(data))[row] =
+                static_cast<int8_t>(checked_signed(val, INT8_MIN, INT8_MAX, "TINYINT"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_SMALLINT:
-            ((int16_t*)data)[row] = (int16_t)checked_signed(val, INT16_MIN, INT16_MAX, "SMALLINT");
+            (static_cast<int16_t*>(data))[row] =
+                static_cast<int16_t>(checked_signed(val, INT16_MIN, INT16_MAX, "SMALLINT"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER:
-            ((int32_t*)data)[row] = (int32_t)checked_signed(val, INT32_MIN, INT32_MAX, "INTEGER");
+            (static_cast<int32_t*>(data))[row] =
+                static_cast<int32_t>(checked_signed(val, INT32_MIN, INT32_MAX, "INTEGER"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT:
-            ((int64_t*)data)[row] = nb::cast<int64_t>(val);
+            (static_cast<int64_t*>(data))[row] = nb::cast<int64_t>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UTINYINT:
-            ((uint8_t*)data)[row] = (uint8_t)checked_unsigned(val, UINT8_MAX, "UTINYINT");
+            (static_cast<uint8_t*>(data))[row] =
+                static_cast<uint8_t>(checked_unsigned(val, UINT8_MAX, "UTINYINT"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_USMALLINT:
-            ((uint16_t*)data)[row] = (uint16_t)checked_unsigned(val, UINT16_MAX, "USMALLINT");
+            (static_cast<uint16_t*>(data))[row] =
+                static_cast<uint16_t>(checked_unsigned(val, UINT16_MAX, "USMALLINT"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UINTEGER:
-            ((uint32_t*)data)[row] = (uint32_t)checked_unsigned(val, UINT32_MAX, "UINTEGER");
+            (static_cast<uint32_t*>(data))[row] =
+                static_cast<uint32_t>(checked_unsigned(val, UINT32_MAX, "UINTEGER"));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UBIGINT:
-            ((uint64_t*)data)[row] = nb::cast<uint64_t>(val);
+            (static_cast<uint64_t*>(data))[row] = nb::cast<uint64_t>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT:
-            ((float*)data)[row] = (float)nb::cast<double>(val);
+            (static_cast<float*>(data))[row] = static_cast<float>(nb::cast<double>(val));
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_DOUBLE:
-            ((double*)data)[row] = nb::cast<double>(val);
+            (static_cast<double*>(data))[row] = nb::cast<double>(val);
             break;
         // Temporal columns accept the matching datetime object or the raw integer storage value.
         // That value is days for DATE and the timestamp's native unit otherwise.
@@ -224,40 +230,42 @@ void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
         case DUCKDB_V2_LOGICAL_TYPE_ID_DATE: {
             PyObject* raw = val.ptr();
             if (PyDate_Check(raw) && !PyDateTime_Check(raw)) {
-                ((int32_t*)data)[row] = pydt::date_to_duckdb(raw).days;
+                (static_cast<int32_t*>(data))[row] = pydt::date_to_duckdb(raw).days;
             } else {
-                ((int32_t*)data)[row] = (int32_t)checked_signed(val, INT32_MIN, INT32_MAX, "DATE");
+                (static_cast<int32_t*>(data))[row] =
+                    static_cast<int32_t>(checked_signed(val, INT32_MIN, INT32_MAX, "DATE"));
             }
             break;
         }
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIME: {
             PyObject* raw = val.ptr();
             if (PyTime_Check(raw)) {
-                ((int64_t*)data)[row] = pydt::time_to_duckdb(raw).micros;
+                (static_cast<int64_t*>(data))[row] = pydt::time_to_duckdb(raw).micros;
             } else {
-                ((int64_t*)data)[row] = nb::cast<int64_t>(val);
+                (static_cast<int64_t*>(data))[row] = nb::cast<int64_t>(val);
             }
             break;
         }
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP:
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ:
-            ((int64_t*)data)[row] = PyDateTime_Check(val.ptr()) ? pydt::datetime_to_micros(val)
-                                                                : nb::cast<int64_t>(val);
+            (static_cast<int64_t*>(data))[row] = PyDateTime_Check(val.ptr())
+                                                     ? pydt::datetime_to_micros(val)
+                                                     : nb::cast<int64_t>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_SEC:
-            ((int64_t*)data)[row] = PyDateTime_Check(val.ptr())
-                                        ? floor_div(pydt::datetime_to_micros(val), 1000000)
-                                        : nb::cast<int64_t>(val);
+            (static_cast<int64_t*>(data))[row] =
+                PyDateTime_Check(val.ptr()) ? floor_div(pydt::datetime_to_micros(val), 1000000)
+                                            : nb::cast<int64_t>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_MS:
-            ((int64_t*)data)[row] = PyDateTime_Check(val.ptr())
-                                        ? floor_div(pydt::datetime_to_micros(val), 1000)
-                                        : nb::cast<int64_t>(val);
+            (static_cast<int64_t*>(data))[row] =
+                PyDateTime_Check(val.ptr()) ? floor_div(pydt::datetime_to_micros(val), 1000)
+                                            : nb::cast<int64_t>(val);
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_NS:
-            ((int64_t*)data)[row] = PyDateTime_Check(val.ptr())
-                                        ? micros_to_nanos(pydt::datetime_to_micros(val))
-                                        : nb::cast<int64_t>(val);
+            (static_cast<int64_t*>(data))[row] =
+                PyDateTime_Check(val.ptr()) ? micros_to_nanos(pydt::datetime_to_micros(val))
+                                            : nb::cast<int64_t>(val);
             break;
         default:
             // Unreachable: create_table_function rejects unsupported column types at registration.
@@ -273,7 +281,7 @@ void table_bind(duckdb_v2_function_bind_info_handle info,
         V2Error e;
         void* user_data = nullptr;
         e.check(duckdb_v2_function_bind_get_user_data(info, &user_data, e.out()));
-        auto* ctx = (TableUDFContext*)user_data;
+        auto* ctx = static_cast<TableUDFContext*>(user_data);
         duckdb_v2_factory_handle factory = nullptr;
         e.check(duckdb_v2_context_get_factory(context, &factory, e.out()));
 
@@ -306,7 +314,7 @@ void table_init(duckdb_v2_data_source_init_global_info_handle info,
         V2Error e;
         void* bind_data = nullptr;
         e.check(duckdb_v2_data_source_init_global_get_bind_data(info, &bind_data, e.out()));
-        auto* bd = (TableUDFBindData*)bind_data;
+        auto* bd = static_cast<TableUDFBindData*>(bind_data);
         // Single-threaded: Python generators are not thread-safe.
         e.check(duckdb_v2_data_source_init_global_set_max_threads(info, 1, e.out()));
         // PyIter_Next needs an iterator, and a factory may return any iterable, such as a list.
@@ -328,8 +336,8 @@ void table_main(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_h
         void* global_state = nullptr;
         e.check(duckdb_v2_data_source_exec_get_user_data(info, &user_data, e.out()));
         e.check(duckdb_v2_data_source_exec_get_global_state(info, &global_state, e.out()));
-        auto* ctx = (TableUDFContext*)user_data;
-        auto* id = (TableUDFInitData*)global_state;
+        auto* ctx = static_cast<TableUDFContext*>(user_data);
+        auto* id = static_cast<TableUDFInitData*>(global_state);
         if (id->exhausted) return;  // an empty output ends the scan
 
         duckdb_v2_data_chunk_handle output = nullptr;

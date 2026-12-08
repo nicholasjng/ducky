@@ -24,7 +24,7 @@ template <typename T>
 void gil_delete(void* ptr) {
     if (!ptr) return;
     nb::gil_scoped_acquire gil;
-    delete (T*)ptr;
+    delete static_cast<T*>(ptr);
 }
 
 struct DefaultSentinel {};
