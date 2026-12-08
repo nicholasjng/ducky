@@ -72,50 +72,41 @@ TableIntrospection introspect_table(duckdb_v2_connection_handle con,
 
     const std::string failed = "ducky: appender table introspection failed: ";
     V2Error err;
-    duckdb_v2_qname_handle name = nullptr;
-    err.check(duckdb_v2_qname_create(part_ptrs.data(), part_lengths.data(), parts.size(), &name,
-                                     err.out()),
+    V2QName name;
+    err.check(duckdb_v2_qname_create(part_ptrs.data(), part_lengths.data(), parts.size(),
+                                     name.out(), err.out()),
               failed);
-    duckdb_v2_table_description_handle desc = nullptr;
+    V2TableDescription desc;
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock (see Appender::Appender).
         release_gil_if_held release;
-        code = duckdb_v2_connection_describe_table(con, name, &desc, err.out());
+        code = duckdb_v2_connection_describe_table(con, name.get(), desc.out(), err.out());
     }
-    duckdb_v2_qname_destroy(&name);
     err.check(code, failed);
 
     TableIntrospection out;
-    try {
-        idx_t n = 0;
-        err.check(duckdb_v2_table_description_get_column_count(desc, &n, err.out()), failed);
-        for (idx_t i = 0; i < n; ++i) {
-            duckdb_v2_column_description_handle column = nullptr;
-            err.check(duckdb_v2_table_description_get_column(desc, i, &column, err.out()), failed);
-            bool generated = false, has_default = false;
-            const char* column_name = nullptr;
-            idx_t length = 0;
-            code = duckdb_v2_column_description_has_generated(column, &generated, err.out());
-            if (code == DUCKDB_V2_ERROR_NONE) {
-                code = duckdb_v2_column_description_has_default(column, &has_default, err.out());
-            }
-            if (code == DUCKDB_V2_ERROR_NONE) {
-                code =
-                    duckdb_v2_column_description_get_name(column, &column_name, &length, err.out());
-            }
-            if (code == DUCKDB_V2_ERROR_NONE && !generated) {
-                out.names.emplace_back(column_name, length);
-                out.has_default.push_back(has_default);
-            }
-            duckdb_v2_column_description_destroy(&column);
-            err.check(code, failed);
+    idx_t n = 0;
+    err.check(duckdb_v2_table_description_get_column_count(desc.get(), &n, err.out()), failed);
+    for (idx_t i = 0; i < n; ++i) {
+        V2ColumnDescription column;
+        err.check(duckdb_v2_table_description_get_column(desc.get(), i, column.out(), err.out()),
+                  failed);
+        bool generated = false, has_default = false;
+        const char* column_name = nullptr;
+        idx_t length = 0;
+        err.check(duckdb_v2_column_description_has_generated(column.get(), &generated, err.out()),
+                  failed);
+        err.check(duckdb_v2_column_description_has_default(column.get(), &has_default, err.out()),
+                  failed);
+        err.check(
+            duckdb_v2_column_description_get_name(column.get(), &column_name, &length, err.out()),
+            failed);
+        if (!generated) {
+            out.names.emplace_back(column_name, length);
+            out.has_default.push_back(has_default);
         }
-    } catch (...) {
-        duckdb_v2_table_description_destroy(&desc);
-        throw;
     }
-    duckdb_v2_table_description_destroy(&desc);
     return out;
 }
 
