@@ -40,8 +40,7 @@ struct CellDecoder {
 // Taken whole from the result, so the rows are held once and scanned zero-copy.
 class TakenRows {
    public:
-    TakenRows(duckdb_v2_column_data_collection_handle collection,
-              std::vector<duckdb_logical_type>& types);
+    TakenRows(V2Collection collection, std::vector<duckdb_logical_type>& types);
     ~TakenRows();
 
     TakenRows(const TakenRows&) = delete;
@@ -52,9 +51,10 @@ class TakenRows {
     duckdb_data_chunk scan();
 
    private:
-    duckdb_v2_column_data_collection_handle collection_;
-    duckdb_v2_column_data_collection_shared_scan_state_handle shared_ = nullptr;
-    duckdb_v2_column_data_collection_worker_scan_state_handle worker_ = nullptr;
+    // The scan states go before the collection they read.
+    V2Collection collection_;
+    V2SharedScanState shared_;
+    V2WorkerScanState worker_;
     duckdb_data_chunk scratch_ = nullptr;
     idx_t remaining_ = 0;
 };
@@ -63,7 +63,7 @@ class TakenRows {
 // Streamed rows run as they are fetched, so a streaming result settles at once.
 class Execution {
    public:
-    Execution(duckdb_v2_result_handle result, bool streaming);
+    Execution(V2Result result, bool streaming);
     ~Execution();
 
     Execution(const Execution&) = delete;
@@ -81,13 +81,13 @@ class Execution {
     // Taking the rows avoids stepping a copy of each chunk out of them.
     bool take_rows();
 
-    duckdb_v2_result_handle result_;
+    V2Result result_;
     bool settled_;
     bool finished_ = false;
     bool retained_;
     // v1 views, since the conversions still read v1 chunks.
     std::deque<duckdb_data_chunk> chunks_;
-    duckdb_v2_column_data_collection_handle rows_ = nullptr;
+    V2Collection rows_;
 };
 
 // Borrowed from the Result when `owned` is false.
@@ -107,10 +107,6 @@ struct BorrowedChunk {
 };
 
 inline constexpr const char* kInterrupted = "ducky: query interrupted";
-
-// Ending an unfinished query takes the client context lock.
-// A query running Python callbacks on another thread may hold it while it waits for the GIL.
-void destroy_v2_result(duckdb_v2_result_handle& result);
 
 class Result {
    public:
@@ -179,8 +175,8 @@ class Result {
     // Keeps `error` to raise from every later fetch.
     void end_stream(std::string error = "");
 
-    // nullptr once every chunk is buffered or consumed.
-    duckdb_v2_result_handle stream_ = nullptr;
+    // Empty once every chunk is buffered or consumed.
+    V2Result stream_;
     std::deque<duckdb_data_chunk> buffered_;
     idx_t buffered_rows_ = 0;
     // Read after buffered_.
@@ -197,7 +193,7 @@ class Result {
     // Owned for the Result's lifetime so the row decoder doesn't allocate one per cell.
     std::vector<duckdb_logical_type> column_types_;
     // Arrow export creates its exporter from it.
-    duckdb_v2_schema_handle schema_v2_ = nullptr;
+    V2Schema schema_v2_;
 
     struct ColumnCursor {
         duckdb_vector vector;

@@ -29,12 +29,6 @@ std::string lowercase(const std::string& s) {
 // Heap-allocated so DuckDB's void* and destroy callback can carry a strong reference.
 using RegistryRef = std::shared_ptr<ArrowRegistry>;
 
-void registry_ref_destroy(void* ptr) { delete (RegistryRef*)ptr; }
-
-duckdb_v2_opaque registry_ref(const std::shared_ptr<ArrowRegistry>& reg) {
-    return duckdb_v2_opaque{new RegistryRef(reg), &registry_ref_destroy, nullptr};
-}
-
 ArrowRegistry* registry_of(void* user_data) { return ((RegistryRef*)user_data)->get(); }
 
 // Immutable after bind.
@@ -47,17 +41,8 @@ struct ArrowScanBind {
     std::vector<std::string> formats;  // per column: the plan's Arrow layout, checked
     std::vector<std::string> names;    // against each execution's stream
     // The plan's column types, which a stream of another layout must still convert to.
-    std::vector<duckdb_v2_logical_type_handle> types;
-
-    ArrowScanBind() = default;
-    ArrowScanBind(const ArrowScanBind&) = delete;
-    ArrowScanBind& operator=(const ArrowScanBind&) = delete;
-    ~ArrowScanBind() {
-        for (duckdb_v2_logical_type_handle& type : types) duckdb_v2_logical_type_destroy(&type);
-    }
+    V2LogicalTypes types;
 };
-
-void arrow_scan_bind_destroy(void* ptr) { delete (ArrowScanBind*)ptr; }
 
 // Batches are pulled one at a time by whichever worker needs the next window.
 // A LIMIT then stops reading early, and memory stays bounded to the batches being emitted.
@@ -84,11 +69,8 @@ struct ArrowScanState {
 
 // Borrows the query's client context, which outlives the scan.
 struct ArrowScanLocal {
-    duckdb_v2_arrow_importer_handle importer = nullptr;
-    ~ArrowScanLocal() { duckdb_v2_arrow_importer_destroy(&importer); }
+    V2ArrowImporter importer;
 };
-
-void arrow_scan_local_destroy(void* ptr) { delete (ArrowScanLocal*)ptr; }
 
 [[noreturn]] void throw_stream_error(ArrowArrayStream* stream, const char* what) {
     const char* m = stream->get_last_error ? stream->get_last_error(stream) : nullptr;
@@ -251,15 +233,22 @@ ArrowArray next_window(ArrowScanState& s) {
 
 std::string scan_key(duckdb_v2_function_bind_info_handle info) {
     V2Error err;
-    duckdb_v2_value_handle value = nullptr;
-    err.check(duckdb_v2_function_bind_get_arg_value(info, 0, &value, err.out()));
+    V2Value value;
+    err.check(duckdb_v2_function_bind_get_arg_value(info, 0, value.out(), err.out()));
     const char* text = nullptr;
     idx_t length = 0;
-    DUCKDB_V2_ERROR code = duckdb_v2_value_get_varchar(value, &text, &length, err.out());
-    std::string key = code == DUCKDB_V2_ERROR_NONE ? lowercase(std::string(text, length)) : "";
-    duckdb_v2_value_destroy(&value);
-    err.check(code);
-    return key;
+    err.check(duckdb_v2_value_get_varchar(value.get(), &text, &length, err.out()));
+    return lowercase(std::string(text, length));
+}
+
+// The DuckDB column types an Arrow schema converts to.
+V2Schema converted_schema(duckdb_v2_context_handle context, ArrowSchema& schema, V2Error& e,
+                          const std::string& failed) {
+    V2ArrowImporter importer;
+    e.check(duckdb_v2_arrow_importer_create(context, &schema, 0, importer.out(), e.out()), failed);
+    V2Schema types;
+    e.check(duckdb_v2_arrow_importer_get_schema(importer.get(), types.out(), e.out()), failed);
+    return types;
 }
 
 void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
@@ -282,37 +271,28 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
 
         const std::string failed =
             "ducky: failed to convert the Arrow schema of '" + bind->key + "': ";
-        duckdb_v2_arrow_importer_handle importer = nullptr;
-        e.check(duckdb_v2_arrow_importer_create(context, &schema, 0, &importer, e.out()), failed);
-        duckdb_v2_schema_handle types = nullptr;
-        DUCKDB_V2_ERROR code = duckdb_v2_arrow_importer_get_schema(importer, &types, e.out());
-        duckdb_v2_arrow_importer_destroy(&importer);
-        e.check(code, failed);
+        V2Schema types = converted_schema(context, schema, e, failed);
         idx_t n_cols = 0;
-        code = duckdb_v2_schema_get_count(types, &n_cols, e.out());
-        for (idx_t i = 0; code == DUCKDB_V2_ERROR_NONE && i < n_cols; ++i) {
+        e.check(duckdb_v2_schema_get_count(types.get(), &n_cols, e.out()), failed);
+        for (idx_t i = 0; i < n_cols; ++i) {
             const char* name = nullptr;
             idx_t length = 0;
-            duckdb_v2_logical_type_handle type = nullptr;
-            code = duckdb_v2_schema_get_field(types, i, &name, &length, &type, e.out());
-            if (code != DUCKDB_V2_ERROR_NONE) break;
-            code = duckdb_v2_table_function_bind_add_result_column(result, name, length, type,
-                                                                   e.out());
-            if (code != DUCKDB_V2_ERROR_NONE) break;
+            duckdb_v2_logical_type_handle type = nullptr;  // borrowed
+            e.check(duckdb_v2_schema_get_field(types.get(), i, &name, &length, &type, e.out()),
+                    failed);
+            e.check(duckdb_v2_table_function_bind_add_result_column(result, name, length, type,
+                                                                    e.out()),
+                    failed);
             ArrowSchema* child = schema.children ? schema.children[i] : nullptr;
             bind->names.emplace_back(name, length);
             bind->formats.emplace_back(child && child->format ? child->format : "");
-            duckdb_v2_logical_type_handle copy = nullptr;
-            code = duckdb_v2_logical_type_copy(type, &copy, e.out());
-            if (code == DUCKDB_V2_ERROR_NONE) bind->types.push_back(copy);
+            V2LogicalType copy;
+            e.check(duckdb_v2_logical_type_copy(type, copy.out(), e.out()), failed);
+            bind->types.push_back(std::move(copy));
         }
-        duckdb_v2_schema_destroy(&types);
-        e.check(code, failed);
 
-        duckdb_v2_opaque data{bind.release(), &arrow_scan_bind_destroy, nullptr};
-        DUCKDB_V2_ERROR set = duckdb_v2_function_bind_set_bind_data(info, &data, e.out());
-        if (set != DUCKDB_V2_ERROR_NONE) arrow_scan_bind_destroy(data.ptr);
-        e.check(set);
+        v2_set_owned(&duckdb_v2_function_bind_set_bind_data, info, std::move(bind),
+                     &plain_delete<ArrowScanBind>, e);
     });
 }
 
@@ -324,25 +304,17 @@ bool converts_to_plan_types(duckdb_v2_context_handle context, ArrowSchema& schem
                             const ArrowScanBind& bind) {
     V2Error e;
     const std::string failed = "ducky: failed to convert the Arrow schema of '" + bind.key + "': ";
-    duckdb_v2_arrow_importer_handle importer = nullptr;
-    e.check(duckdb_v2_arrow_importer_create(context, &schema, 0, &importer, e.out()), failed);
-    duckdb_v2_schema_handle types = nullptr;
-    DUCKDB_V2_ERROR code = duckdb_v2_arrow_importer_get_schema(importer, &types, e.out());
-    duckdb_v2_arrow_importer_destroy(&importer);
-    e.check(code, failed);
+    V2Schema types = converted_schema(context, schema, e, failed);
     idx_t n_cols = 0;
-    code = duckdb_v2_schema_get_count(types, &n_cols, e.out());
+    e.check(duckdb_v2_schema_get_count(types.get(), &n_cols, e.out()), failed);
     bool same = n_cols == bind.types.size();
-    for (idx_t i = 0; code == DUCKDB_V2_ERROR_NONE && same && i < n_cols; ++i) {
+    for (idx_t i = 0; same && i < n_cols; ++i) {
         const char* name = nullptr;
         idx_t length = 0;
         duckdb_v2_logical_type_handle type = nullptr;  // borrowed
-        code = duckdb_v2_schema_get_field(types, i, &name, &length, &type, e.out());
-        if (code != DUCKDB_V2_ERROR_NONE) break;
-        code = duckdb_v2_logical_type_is_equal(type, bind.types[i], &same, e.out());
+        e.check(duckdb_v2_schema_get_field(types.get(), i, &name, &length, &type, e.out()), failed);
+        e.check(duckdb_v2_logical_type_is_equal(type, bind.types[i], &same, e.out()), failed);
     }
-    duckdb_v2_schema_destroy(&types);
-    e.check(code, failed);
     return same;
 }
 
@@ -393,11 +365,8 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
 
         // Workers share the stream, and DuckDB caps this at its thread count.
         e.check(duckdb_v2_data_source_init_global_set_max_threads(info, 1024, e.out()));
-        duckdb_v2_opaque data{state.release(), &gil_delete<ArrowScanState>, nullptr};
-        DUCKDB_V2_ERROR set =
-            duckdb_v2_data_source_init_global_set_global_state(info, &data, e.out());
-        if (set != DUCKDB_V2_ERROR_NONE) delete s;
-        e.check(set);
+        v2_set_owned(&duckdb_v2_data_source_init_global_set_global_state, info, std::move(state),
+                     e);
     });
 }
 
@@ -412,14 +381,11 @@ void arrow_scan_init_local(duckdb_v2_data_source_init_local_info_handle info,
         auto* s = (ArrowScanState*)global_state;
         auto local = std::make_unique<ArrowScanLocal>();
         e.check(duckdb_v2_arrow_importer_create(context, &s->projected, duckdb_vector_size(),
-                                                &local->importer, e.out()),
+                                                local->importer.out(), e.out()),
                 "ducky: failed to convert the Arrow schema of '" +
                     ((ArrowScanBind*)bind_data)->key + "': ");
-        duckdb_v2_opaque data{local.release(), &arrow_scan_local_destroy, nullptr};
-        DUCKDB_V2_ERROR set =
-            duckdb_v2_data_source_init_local_set_local_state(info, &data, e.out());
-        if (set != DUCKDB_V2_ERROR_NONE) arrow_scan_local_destroy(data.ptr);
-        e.check(set);
+        v2_set_owned(&duckdb_v2_data_source_init_local_set_local_state, info, std::move(local),
+                     &plain_delete<ArrowScanLocal>, e);
     });
 }
 
@@ -435,9 +401,10 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         auto* local = (ArrowScanLocal*)local_state;
         const std::string failed = "ducky: failed to convert an Arrow batch to a DuckDB chunk: ";
 
-        duckdb_v2_data_chunk_handle chunk = nullptr;
+        duckdb_v2_arrow_importer_handle importer = local->importer.get();
+        V2DataChunk chunk;
         for (;;) {
-            e.check(duckdb_v2_arrow_importer_next_chunk(local->importer, &chunk, e.out()), failed);
+            e.check(duckdb_v2_arrow_importer_next_chunk(importer, chunk.out(), e.out()), failed);
             if (chunk) break;
             ArrowArray window;
             {
@@ -448,7 +415,7 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
             ArrayRelease window_guard{&window};
             // Consumed for a zero-copy import.
             // Flushed so that no chunk joins two windows, which would copy.
-            e.check(duckdb_v2_arrow_importer_append(local->importer, &window, /*consume=*/true,
+            e.check(duckdb_v2_arrow_importer_append(importer, &window, /*consume=*/true,
                                                     /*flush=*/true, e.out()),
                     failed);
         }
@@ -457,17 +424,13 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         // For primitive types, the chunk's flat vectors are views of the Arrow batch's own.
         // Sharing a buffer shares its size, which the engine reads off the first vector.
         duckdb_v2_data_chunk_handle output = nullptr;
-        DUCKDB_V2_ERROR code = duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out());
-        for (idx_t c = 0; code == DUCKDB_V2_ERROR_NONE && c < s->projection.size(); ++c) {
+        e.check(duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out()));
+        for (idx_t c = 0; c < s->projection.size(); ++c) {
             duckdb_v2_vector_handle out = nullptr, in = nullptr;
-            code = duckdb_v2_data_chunk_get_vector(output, c, &out, e.out());
-            if (code == DUCKDB_V2_ERROR_NONE) {
-                code = duckdb_v2_data_chunk_get_vector(chunk, c, &in, e.out());
-            }
-            if (code == DUCKDB_V2_ERROR_NONE) code = duckdb_v2_vector_reference(out, in, e.out());
+            e.check(duckdb_v2_data_chunk_get_vector(output, c, &out, e.out()));
+            e.check(duckdb_v2_data_chunk_get_vector(chunk.get(), c, &in, e.out()));
+            e.check(duckdb_v2_vector_reference(out, in, e.out()));
         }
-        duckdb_v2_data_chunk_destroy(&chunk);
-        e.check(code);
     });
 }
 
@@ -481,18 +444,14 @@ void arrow_replacement_scan(duckdb_v2_replacement_scan_info_handle info,
         e.check(duckdb_v2_replacement_scan_get_user_data(info, &user_data, e.out()));
         auto* reg = registry_of(user_data);
         // The table name, ignoring any qualification, as v1 handed it over.
-        duckdb_v2_qname_handle name = nullptr;
-        e.check(duckdb_v2_replacement_scan_get_name(info, &name, e.out()));
+        V2QName name;
+        e.check(duckdb_v2_replacement_scan_get_name(info, name.out(), e.out()));
         idx_t parts = 0;
         const char* part = nullptr;
         idx_t length = 0;
-        DUCKDB_V2_ERROR code = duckdb_v2_qname_get_part_count(name, &parts, e.out());
-        if (code == DUCKDB_V2_ERROR_NONE) {
-            code = duckdb_v2_qname_get_part(name, parts - 1, &part, &length, e.out());
-        }
-        std::string key = code == DUCKDB_V2_ERROR_NONE ? lowercase(std::string(part, length)) : "";
-        duckdb_v2_qname_destroy(&name);
-        e.check(code);
+        e.check(duckdb_v2_qname_get_part_count(name.get(), &parts, e.out()));
+        e.check(duckdb_v2_qname_get_part(name.get(), parts - 1, &part, &length, e.out()));
+        std::string key = lowercase(std::string(part, length));
         {
             std::lock_guard<std::mutex> lock(reg->mu);
             if (reg->sources.find(key) == reg->sources.end()) return;
@@ -500,17 +459,14 @@ void arrow_replacement_scan(duckdb_v2_replacement_scan_info_handle info,
 
         const char* function = SCAN_FUNCTION;
         idx_t function_length = std::strlen(SCAN_FUNCTION);
-        e.check(duckdb_v2_qname_create(&function, &function_length, 1, &name, e.out()));
-        code = duckdb_v2_replacement_scan_set_function_name(info, name, e.out());
-        duckdb_v2_qname_destroy(&name);
-        e.check(code);
+        e.check(duckdb_v2_qname_create(&function, &function_length, 1, name.out(), e.out()));
+        e.check(duckdb_v2_replacement_scan_set_function_name(info, name.get(), e.out()));
         duckdb_v2_factory_handle factory = nullptr;
         e.check(duckdb_v2_context_get_factory(context, &factory, e.out()));
-        duckdb_v2_value_handle arg = nullptr;
-        e.check(duckdb_v2_value_create_varchar(factory, key.data(), key.size(), &arg, e.out()));
-        code = duckdb_v2_replacement_scan_add_argument(info, arg, e.out());
-        duckdb_v2_value_destroy(&arg);
-        e.check(code);
+        V2Value arg;
+        e.check(
+            duckdb_v2_value_create_varchar(factory, key.data(), key.size(), arg.out(), e.out()));
+        e.check(duckdb_v2_replacement_scan_add_argument(info, arg.get(), e.out()));
     });
 }
 
@@ -559,14 +515,12 @@ namespace {
 // Strong references: the function and the replacement scans are catalogued on the database or
 // its connections. A cached plan or a PreparedStatement can re-bind them after the Connection
 // is gone.
-// A setter that fails leaves the data with us.
+// The registry's destructor takes the GIL itself.
 template <typename Setter, typename Handle>
 void set_registry(const std::shared_ptr<ArrowRegistry>& reg, Setter setter, Handle handle,
                   V2Error& err, const std::string& failed) {
-    duckdb_v2_opaque data = registry_ref(reg);
-    DUCKDB_V2_ERROR code = setter(handle, &data, err.out());
-    if (code != DUCKDB_V2_ERROR_NONE) registry_ref_destroy(data.ptr);
-    err.check(code, failed);
+    v2_set_owned(setter, handle, std::make_unique<RegistryRef>(reg), &plain_delete<RegistryRef>,
+                 err, failed);
 }
 
 }  // namespace
@@ -578,49 +532,38 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(connection, &factory, err.out()));
+    V2TableFunction f;
+    check(duckdb_v2_table_function_create(factory, f.out(), err.out()));
+    set_registry(reg, &duckdb_v2_table_function_set_user_data, f.get(), err, failed);
+    check(duckdb_v2_table_function_set_name(f.get(), SCAN_FUNCTION, std::strlen(SCAN_FUNCTION),
+                                            err.out()));
+    duckdb_v2_function_signature_handle sig = nullptr;
+    check(duckdb_v2_table_function_get_signature(f.get(), &sig, err.out()));
+    V2LogicalType varchar =
+        v2_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR, err, failed);
+    check(duckdb_v2_function_signature_add_parameter(sig, "name", 4, varchar.get(), nullptr,
+                                                     DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+                                                     err.out()));
+    check(duckdb_v2_table_function_set_bind_callback(f.get(), &arrow_scan_bind, err.out()));
+    // The function binds the call, and a data source holds the callbacks that scan.
+    // The function copies the data source, so ours goes with this call.
+    V2DataSource source;
+    check(duckdb_v2_data_source_create(factory, source.out(), err.out()));
+    check(
+        duckdb_v2_data_source_set_init_global_callback(source.get(), &arrow_scan_init, err.out()));
+    check(duckdb_v2_data_source_set_init_local_callback(source.get(), &arrow_scan_init_local,
+                                                        err.out()));
+    check(duckdb_v2_data_source_set_exec_callback(source.get(), &arrow_scan_function, err.out()));
+    check(duckdb_v2_table_function_set_data_source(f.get(), source.get(), err.out()));
+    check(duckdb_v2_table_function_set_projection_pushdown(f.get(), true, err.out()));
+    DUCKDB_V2_ERROR code;
     {
-        duckdb_v2_table_function_handle f = nullptr;
-        check(duckdb_v2_table_function_create(factory, &f, err.out()));
-        std::unique_ptr<duckdb_v2_table_function_handle, void (*)(duckdb_v2_table_function_handle*)>
-            f_guard(&f, [](duckdb_v2_table_function_handle* p) {
-                duckdb_v2_table_function_destroy(p);
-            });
-        set_registry(reg, &duckdb_v2_table_function_set_user_data, f, err, failed);
-        check(duckdb_v2_table_function_set_name(f, SCAN_FUNCTION, std::strlen(SCAN_FUNCTION),
-                                                err.out()));
-        duckdb_v2_function_signature_handle sig = nullptr;
-        check(duckdb_v2_table_function_get_signature(f, &sig, err.out()));
-        duckdb_v2_logical_type_handle varchar = nullptr;
-        check(duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR,
-                                                    nullptr, nullptr, nullptr, 0, &varchar,
-                                                    err.out()));
-        DUCKDB_V2_ERROR code = duckdb_v2_function_signature_add_parameter(
-            sig, "name", 4, varchar, nullptr, DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
-            err.out());
-        duckdb_v2_logical_type_destroy(&varchar);
-        check(code);
-        check(duckdb_v2_table_function_set_bind_callback(f, &arrow_scan_bind, err.out()));
-        // The function binds the call, and a data source holds the callbacks that scan.
-        // The function copies the data source, so ours goes when this block ends.
-        duckdb_v2_data_source_handle source = nullptr;
-        check(duckdb_v2_data_source_create(factory, &source, err.out()));
-        std::unique_ptr<duckdb_v2_data_source_handle, void (*)(duckdb_v2_data_source_handle*)>
-            source_guard(&source,
-                         [](duckdb_v2_data_source_handle* p) { duckdb_v2_data_source_destroy(p); });
-        check(duckdb_v2_data_source_set_init_global_callback(source, &arrow_scan_init, err.out()));
-        check(duckdb_v2_data_source_set_init_local_callback(source, &arrow_scan_init_local,
-                                                            err.out()));
-        check(duckdb_v2_data_source_set_exec_callback(source, &arrow_scan_function, err.out()));
-        check(duckdb_v2_table_function_set_data_source(f, source, err.out()));
-        check(duckdb_v2_table_function_set_projection_pushdown(f, true, err.out()));
-        {
-            // Registration takes the client context lock.
-            // Another thread's query may hold it while its Python callback waits for the GIL.
-            release_gil_if_held release;
-            code = duckdb_v2_connection_register_table_function(connection, f, err.out());
-        }
-        check(code);
+        // Registration takes the client context lock.
+        // Another thread's query may hold it while its Python callback waits for the GIL.
+        release_gil_if_held release;
+        code = duckdb_v2_connection_register_table_function(connection, f.get(), err.out());
     }
+    check(code);
 }
 
 void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
@@ -630,18 +573,14 @@ void install_arrow_replacement_scan(duckdb_v2_connection_handle connection,
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(connection, &factory, err.out()));
-    duckdb_v2_replacement_scan_handle scan = nullptr;
-    check(duckdb_v2_replacement_scan_create(factory, &scan, err.out()));
-    std::unique_ptr<duckdb_v2_replacement_scan_handle, void (*)(duckdb_v2_replacement_scan_handle*)>
-        scan_guard(&scan, [](duckdb_v2_replacement_scan_handle* p) {
-            duckdb_v2_replacement_scan_destroy(p);
-        });
-    set_registry(reg, &duckdb_v2_replacement_scan_set_user_data, scan, err, failed);
-    check(duckdb_v2_replacement_scan_set_callback(scan, &arrow_replacement_scan, err.out()));
+    V2ReplacementScan scan;
+    check(duckdb_v2_replacement_scan_create(factory, scan.out(), err.out()));
+    set_registry(reg, &duckdb_v2_replacement_scan_set_user_data, scan.get(), err, failed);
+    check(duckdb_v2_replacement_scan_set_callback(scan.get(), &arrow_replacement_scan, err.out()));
     DUCKDB_V2_ERROR code;
     {
         release_gil_if_held release;
-        code = duckdb_v2_connection_register_replacement_scan(connection, scan, err.out());
+        code = duckdb_v2_connection_register_replacement_scan(connection, scan.get(), err.out());
     }
     check(code);
 }

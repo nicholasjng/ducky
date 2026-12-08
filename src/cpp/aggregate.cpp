@@ -315,25 +315,14 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
     auto check = [&](DUCKDB_V2_ERROR code) { err.check(code, failed); };
     duckdb_v2_factory_handle factory = nullptr;
     check(duckdb_v2_connection_get_factory(handle->connection_v2, &factory, err.out()));
-    duckdb_v2_aggregate_function_handle f = nullptr;
-    check(duckdb_v2_aggregate_function_create(factory, &f, err.out()));
-    std::unique_ptr<duckdb_v2_aggregate_function_handle,
-                    void (*)(duckdb_v2_aggregate_function_handle*)>
-        f_guard(&f, [](duckdb_v2_aggregate_function_handle* p) {
-            // Destroying an unregistered function frees its user data.
-            // That destructor takes the GIL.
-            release_gil_if_held release;
-            duckdb_v2_aggregate_function_destroy(p);
-        });
+    V2AggregateFunction function;
+    check(duckdb_v2_aggregate_function_create(factory, function.out(), err.out()));
+    duckdb_v2_aggregate_function_handle f = function.get();
     check(duckdb_v2_aggregate_function_set_name(f, name.data(), name.size(), err.out()));
 
     auto with_type = [&](DUCKDB_V2_LOGICAL_TYPE_ID id, auto add) {
-        duckdb_v2_logical_type_handle t = nullptr;
-        check(duckdb_v2_factory_create_type_from_id(factory, id, nullptr, nullptr, nullptr, 0, &t,
-                                                    err.out()));
-        DUCKDB_V2_ERROR code = add(t);
-        duckdb_v2_logical_type_destroy(&t);
-        check(code);
+        V2LogicalType t = v2_type_from_id(factory, id, err, failed);
+        check(add(t.get()));
     };
     duckdb_v2_function_signature_handle sig = nullptr;
     check(duckdb_v2_aggregate_function_get_signature(f, &sig, err.out()));
@@ -355,12 +344,7 @@ void create_aggregate_function(Connection& con, const std::string& name, nb::obj
     check(duckdb_v2_aggregate_function_set_combine_callback(f, &agg_combine, err.out()));
     check(duckdb_v2_aggregate_function_set_finalize_callback(f, &agg_finalize, err.out()));
     check(duckdb_v2_aggregate_function_set_destroy_callback(f, &agg_destroy, err.out()));
-    // Ownership of ctx passes to the function object here.
-    // Its destroy callback runs whether or not registration succeeds.
-    duckdb_v2_opaque data{ctx.get(), &gil_delete<AggregateUDFContext>, nullptr};
-    check(duckdb_v2_aggregate_function_set_user_data(f, &data, err.out()));
-    // NOLINTNEXTLINE(bugprone-unused-return-value)
-    (void)ctx.release();
+    v2_set_owned(&duckdb_v2_aggregate_function_set_user_data, f, std::move(ctx), err, failed);
 
     DUCKDB_V2_ERROR code;
     {

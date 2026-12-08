@@ -96,12 +96,8 @@ class V2Prepared {
    public:
     // `query` must hold exactly one statement.
     V2Prepared(duckdb_v2_connection_handle con, const std::string& query);
-    ~V2Prepared();
 
-    V2Prepared(const V2Prepared&) = delete;
-    V2Prepared& operator=(const V2Prepared&) = delete;
-
-    duckdb_v2_prepared_statement_handle get() const { return prepared_; }
+    duckdb_v2_prepared_statement_handle get() const { return prepared_.get(); }
     DUCKDB_V2_STATEMENT_TYPE type() const { return type_; }
     // "1", "2", ... for positional parameters, the name for named ones.
     const std::vector<std::string>& parameter_names() const { return parameter_names_; }
@@ -113,7 +109,7 @@ class V2Prepared {
     std::vector<std::pair<std::string, std::string>> columns() const;
 
    private:
-    duckdb_v2_prepared_statement_handle prepared_ = nullptr;
+    V2PreparedStatement prepared_;
     DUCKDB_V2_STATEMENT_TYPE type_ = DUCKDB_V2_STATEMENT_TYPE_INVALID;
     std::vector<std::string> parameter_names_;
     std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> parameter_types_;
