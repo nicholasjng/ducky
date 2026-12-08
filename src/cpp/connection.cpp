@@ -13,6 +13,7 @@
 #include "arrow_scan.hpp"
 #include "arrow_util.hpp"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "parameters.hpp"
 #include "pending.hpp"
 #include "prepared.hpp"

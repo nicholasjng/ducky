@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "parameters.hpp"
 #include "types.hpp"
 

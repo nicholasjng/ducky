@@ -13,6 +13,7 @@
 #include "duckdb_v2_result_retain.h"
 #include "duckdb_v2_result_take_collection.h"
 #include "ducky.hpp"
+#include "gil.hpp"
 
 // The process's C API v2 environment.
 // Never destroyed: instances can outlive any module-level owner, and it refuses to go before them.

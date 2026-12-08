@@ -13,6 +13,7 @@
 #include "arrow_util.hpp"
 #include "connection.hpp"
 #include "ducky.hpp"
+#include "gil.hpp"
 #include "py_datetime.hpp"
 #include "types.hpp"
 
