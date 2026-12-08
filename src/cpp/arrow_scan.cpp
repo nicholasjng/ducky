@@ -22,14 +22,16 @@ const char* const SCAN_FUNCTION = "ducky_arrow_scan";
 std::string lowercase(const std::string& s) {
     std::string out = s;
     std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
 
 // Heap-allocated so DuckDB's void* and destroy callback can carry a strong reference.
 using RegistryRef = std::shared_ptr<ArrowRegistry>;
 
-ArrowRegistry* registry_of(void* user_data) { return ((RegistryRef*)user_data)->get(); }
+ArrowRegistry* registry_of(void* user_data) {
+    return (static_cast<RegistryRef*>(user_data))->get();
+}
 
 // Immutable after bind.
 // The statement cache and PreparedStatements re-execute a plan.
@@ -103,7 +105,7 @@ nb::object source_stream(ArrowRegistry* reg, const std::string& key, bool consum
         }
     }
     if (!capsule.is_valid()) capsule = object.attr("__arrow_c_stream__")();
-    out = (ArrowArrayStream*)PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream");
+    out = static_cast<ArrowArrayStream*>(PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream"));
     if (!out) {
         PyErr_Clear();
         throw DuckyError("ducky: '" + key + "' did not yield an 'arrow_array_stream' capsule");
@@ -145,7 +147,7 @@ bool stated_schema(nb::handle object, SourceSchema& out) {
         // The stream states the schema too, and reports what is wrong with the source.
         return false;
     }
-    auto* schema = (ArrowSchema*)PyCapsule_GetPointer(capsule.ptr(), "arrow_schema");
+    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsule.ptr(), "arrow_schema"));
     if (!schema) {
         PyErr_Clear();
         return false;
@@ -181,7 +183,7 @@ struct ProjectedArray {
 };
 
 void release_projected(ArrowArray* array) {
-    auto* p = (ProjectedArray*)array->private_data;
+    auto* p = static_cast<ProjectedArray*>(array->private_data);
     if (p->original.release) p->original.release(&p->original);
     delete p;
     array->private_data = nullptr;
@@ -194,7 +196,7 @@ ArrowArray project_array(ArrowArray& source, const std::vector<idx_t>& columns) 
     p->children.reserve(columns.size());
     for (idx_t c : columns) p->children.push_back(p->original.children[c]);
     ArrowArray view = p->original;
-    view.n_children = (int64_t)columns.size();
+    view.n_children = static_cast<int64_t>(columns.size());
     view.children = p->children.empty() ? nullptr : p->children.data();
     view.dictionary = nullptr;
     view.release = release_projected;
@@ -205,7 +207,7 @@ ArrowArray project_array(ArrowArray& source, const std::vector<idx_t>& columns) 
 // A released array at the end.
 // Requires the scan state's lock, and takes the GIL only while the producer runs.
 ArrowArray next_window(ArrowScanState& s) {
-    while (!s.current || s.next_offset >= (idx_t)s.current->length) {
+    while (!s.current || s.next_offset >= static_cast<idx_t>(s.current->length)) {
         s.current.reset();
         if (s.done) return ArrowArray{};
         ArrowArray array{};
@@ -225,7 +227,8 @@ ArrowArray next_window(ArrowScanState& s) {
         s.current = share_batch(view);
         s.next_offset = 0;
     }
-    idx_t count = std::min(duckdb_vector_size(), (idx_t)s.current->length - s.next_offset);
+    idx_t count =
+        std::min(duckdb_vector_size(), static_cast<idx_t>(s.current->length) - s.next_offset);
     ArrowArray window = window_of(s.current, s.next_offset, count);
     s.next_offset += count;
     return window;
@@ -325,7 +328,7 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
         V2Error e;
         void* bind_data = nullptr;
         e.check(duckdb_v2_data_source_init_global_get_bind_data(info, &bind_data, e.out()));
-        auto* b = (ArrowScanBind*)bind_data;
+        auto* b = static_cast<ArrowScanBind*>(bind_data);
         auto state = std::make_unique<ArrowScanState>();
         ArrowScanState* s = state.get();
         // Fresh stream per execution, looked up again so a re-registered source is picked up.
@@ -335,7 +338,7 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
             throw_stream_error(s->stream, "get_schema");
         }
         // The plan's types came from the schema at bind time.
-        bool same = (idx_t)schema.n_children == b->formats.size();
+        bool same = static_cast<idx_t>(schema.n_children) == b->formats.size();
         bool same_layout = true;
         for (idx_t i = 0; same && i < b->formats.size(); ++i) {
             ArrowSchema* child = schema.children[i];
@@ -359,7 +362,7 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
             s->projected_children.push_back(schema.children[col]);
         }
         s->projected = schema;  // borrowed children, never released
-        s->projected.n_children = (int64_t)s->projected_children.size();
+        s->projected.n_children = static_cast<int64_t>(s->projected_children.size());
         s->projected.children = s->projected_children.data();
         s->projected.release = nullptr;
 
@@ -378,12 +381,12 @@ void arrow_scan_init_local(duckdb_v2_data_source_init_local_info_handle info,
         void* bind_data = nullptr;
         e.check(duckdb_v2_data_source_init_local_get_global_state(info, &global_state, e.out()));
         e.check(duckdb_v2_data_source_init_local_get_bind_data(info, &bind_data, e.out()));
-        auto* s = (ArrowScanState*)global_state;
+        auto* s = static_cast<ArrowScanState*>(global_state);
         auto local = std::make_unique<ArrowScanLocal>();
         e.check(duckdb_v2_arrow_importer_create(context, &s->projected, duckdb_vector_size(),
                                                 local->importer.out(), e.out()),
                 "ducky: failed to convert the Arrow schema of '" +
-                    ((ArrowScanBind*)bind_data)->key + "': ");
+                    (static_cast<ArrowScanBind*>(bind_data))->key + "': ");
         v2_set_owned(&duckdb_v2_data_source_init_local_set_local_state, info, std::move(local),
                      &plain_delete<ArrowScanLocal>, e);
     });
@@ -397,8 +400,8 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         void* local_state = nullptr;
         e.check(duckdb_v2_data_source_exec_get_global_state(info, &global_state, e.out()));
         e.check(duckdb_v2_data_source_exec_get_local_state(info, &local_state, e.out()));
-        auto* s = (ArrowScanState*)global_state;
-        auto* local = (ArrowScanLocal*)local_state;
+        auto* s = static_cast<ArrowScanState*>(global_state);
+        auto* local = static_cast<ArrowScanLocal*>(local_state);
         const std::string failed = "ducky: failed to convert an Arrow batch to a DuckDB chunk: ";
 
         duckdb_v2_arrow_importer_handle importer = local->importer.get();

@@ -34,7 +34,7 @@ nb::object make_struct_view(void* data, size_t n, size_t itemsize, nb::object dt
 
 bool Chunk::dense(idx_t i, void*& data, nb::dlpack::dtype& dtype, std::vector<size_t>& shape) {
     duckdb_type tid = type_id(i);
-    shape.assign(1, (size_t)size_);
+    shape.assign(1, static_cast<size_t>(size_));
     if (dtype_for(tid, dtype)) {
         data = duckdb_vector_get_data(vector(i));
         return true;
@@ -96,18 +96,19 @@ idx_t ChunkSchema::resolve(nb::object key) const {
         Py_ssize_t size = 0;
         const char* data = PyUnicode_AsUTF8AndSize(key.ptr(), &size);
         if (!data) throw nb::python_error();
-        auto it = name_to_idx.find(std::string(data, (size_t)size));
+        auto it = name_to_idx.find(std::string(data, static_cast<size_t>(size)));
         if (it == name_to_idx.end()) {
-            throw DuckyError("ducky: no such column: " + std::string(data, (size_t)size));
+            throw DuckyError("ducky: no such column: " +
+                             std::string(data, static_cast<size_t>(size)));
         }
         return it->second;
     }
     if (nb::isinstance<nb::int_>(key)) {
         int64_t i = nb::cast<int64_t>(key);
-        int64_t n = (int64_t)names.size();
+        int64_t n = static_cast<int64_t>(names.size());
         if (i < 0) i += n;
         if (i < 0 || i >= n) throw DuckyError("ducky: column index out of range");
-        return (idx_t)i;
+        return static_cast<idx_t>(i);
     }
     throw DuckyError("ducky: column key must be an int or str");
 }
@@ -125,7 +126,7 @@ nb::object Chunk::column_at(idx_t i, nb::handle owner) {
                                                        nullptr, dtype));
     }
     data = duckdb_vector_get_data(vector(i));
-    size_t n = (size_t)size_;
+    size_t n = static_cast<size_t>(size_);
     duckdb_type tid = type_id(i);
 
     const StructDtypes& sd = struct_dtypes();
@@ -190,7 +191,7 @@ int Chunk::decimal_scale(nb::object key) {
         throw DuckyError(std::string("ducky: decimal_scale() called on non-DECIMAL column '") +
                          schema_->names[i] + "' (" + duckdb_type_name(type_id(i)) + ")");
     }
-    return (int)duckdb_decimal_scale(logical_type(i));
+    return static_cast<int>(duckdb_decimal_scale(logical_type(i)));
 }
 
 nb::object Chunk::validity(nb::object key, nb::handle owner) {
@@ -205,7 +206,7 @@ nb::object Chunk::validity(nb::object key, nb::handle owner) {
         }
         unpacked_validity_[i] = std::move(buf);
     }
-    size_t shape[1] = {(size_t)size_};
+    size_t shape[1] = {static_cast<size_t>(size_)};
     return nb::cast(nb::ndarray<nb::numpy, nb::ro>(unpacked_validity_[i].get(), 1, shape, owner,
                                                    nullptr, nb::dtype<uint8_t>()));
 }

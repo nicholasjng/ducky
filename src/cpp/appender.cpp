@@ -182,7 +182,7 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
     }
 
     name_to_idx_.reserve(names_.size());
-    for (idx_t i = 0; i < (idx_t)names_.size(); ++i) {
+    for (idx_t i = 0; i < static_cast<idx_t>(names_.size()); ++i) {
         name_to_idx_.emplace(names_[i], i);
     }
 }
@@ -325,7 +325,7 @@ std::string type_name_of(nb::handle value) {
 int64_t staged_signed(nb::handle value, int64_t lo, int64_t hi, duckdb_type t, idx_t col,
                       const std::string& name) {
     int overflow = 0;
-    long long v = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
+    int64_t v = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
     if (v == -1 && PyErr_Occurred()) {
         PyErr_Clear();
         throw_value_error("expected an integer, got " + type_name_of(value), t, col, name);
@@ -334,7 +334,7 @@ int64_t staged_signed(nb::handle value, int64_t lo, int64_t hi, duckdb_type t, i
         throw_value_error("value " + nb::cast<std::string>(nb::str(value)) + " is out of range", t,
                           col, name);
     }
-    return (int64_t)v;
+    return v;
 }
 
 uint64_t staged_unsigned(nb::handle value, uint64_t hi, duckdb_type t, idx_t col,
@@ -344,7 +344,7 @@ uint64_t staged_unsigned(nb::handle value, uint64_t hi, duckdb_type t, idx_t col
         PyErr_Clear();
         throw_value_error("expected an integer, got " + type_name_of(value), t, col, name);
     }
-    unsigned long long v = PyLong_AsUnsignedLongLong(index.ptr());
+    uint64_t v = PyLong_AsUnsignedLongLong(index.ptr());
     if (PyErr_Occurred()) {
         PyErr_Clear();
         throw_value_error("value " + nb::cast<std::string>(nb::str(value)) + " is out of range", t,
@@ -353,7 +353,7 @@ uint64_t staged_unsigned(nb::handle value, uint64_t hi, duckdb_type t, idx_t col
     if (v > hi) {
         throw_value_error("value " + std::to_string(v) + " is out of range", t, col, name);
     }
-    return (uint64_t)v;
+    return v;
 }
 
 Staged stage_value(duckdb_type t, nb::handle value, idx_t col, const std::string& name) {
@@ -425,7 +425,7 @@ Staged stage_value(duckdb_type t, nb::handle value, idx_t col, const std::string
             if (!data) throw nb::python_error();
             out.kind = Staged::Kind::Varchar;
             out.data = data;
-            out.size = (idx_t)size;
+            out.size = static_cast<idx_t>(size);
             return out;
         }
         case DUCKDB_TYPE_BLOB: {
@@ -437,7 +437,7 @@ Staged stage_value(duckdb_type t, nb::handle value, idx_t col, const std::string
             }
             out.kind = Staged::Kind::Blob;
             out.data = data;
-            out.size = (idx_t)size;
+            out.size = static_cast<idx_t>(size);
             return out;
         }
         // Temporal columns take the matching datetime object.
@@ -477,8 +477,9 @@ Staged stage_value(duckdb_type t, nb::handle value, idx_t col, const std::string
             out.kind = Staged::Kind::Interval;
             out.interval = duckdb_interval{};
             out.interval.days = PyDateTime_DELTA_GET_DAYS(raw);
-            out.interval.micros = (int64_t)PyDateTime_DELTA_GET_SECONDS(raw) * 1000000 +
-                                  PyDateTime_DELTA_GET_MICROSECONDS(raw);
+            out.interval.micros =
+                static_cast<int64_t>(PyDateTime_DELTA_GET_SECONDS(raw)) * 1000000 +
+                PyDateTime_DELTA_GET_MICROSECONDS(raw);
             return out;
         default:
             throw_value_error(
@@ -497,23 +498,23 @@ duckdb_state append_staged(duckdb_appender app, const Staged& v) {
         case Staged::Kind::Bool:
             return duckdb_append_bool(app, v.b);
         case Staged::Kind::Int8:
-            return duckdb_append_int8(app, (int8_t)v.i);
+            return duckdb_append_int8(app, static_cast<int8_t>(v.i));
         case Staged::Kind::Int16:
-            return duckdb_append_int16(app, (int16_t)v.i);
+            return duckdb_append_int16(app, static_cast<int16_t>(v.i));
         case Staged::Kind::Int32:
-            return duckdb_append_int32(app, (int32_t)v.i);
+            return duckdb_append_int32(app, static_cast<int32_t>(v.i));
         case Staged::Kind::Int64:
             return duckdb_append_int64(app, v.i);
         case Staged::Kind::UInt8:
-            return duckdb_append_uint8(app, (uint8_t)v.u);
+            return duckdb_append_uint8(app, static_cast<uint8_t>(v.u));
         case Staged::Kind::UInt16:
-            return duckdb_append_uint16(app, (uint16_t)v.u);
+            return duckdb_append_uint16(app, static_cast<uint16_t>(v.u));
         case Staged::Kind::UInt32:
-            return duckdb_append_uint32(app, (uint32_t)v.u);
+            return duckdb_append_uint32(app, static_cast<uint32_t>(v.u));
         case Staged::Kind::UInt64:
             return duckdb_append_uint64(app, v.u);
         case Staged::Kind::Float:
-            return duckdb_append_float(app, (float)v.d);
+            return duckdb_append_float(app, static_cast<float>(v.d));
         case Staged::Kind::Double:
             return duckdb_append_double(app, v.d);
         case Staged::Kind::Varchar:
@@ -521,7 +522,7 @@ duckdb_state append_staged(duckdb_appender app, const Staged& v) {
         case Staged::Kind::Blob:
             return duckdb_append_blob(app, v.data, v.size);
         case Staged::Kind::Date:
-            return duckdb_append_date(app, duckdb_date{(int32_t)v.i});
+            return duckdb_append_date(app, duckdb_date{static_cast<int32_t>(v.i)});
         case Staged::Kind::Time:
             return duckdb_append_time(app, duckdb_time{v.i});
         case Staged::Kind::Timestamp:
@@ -601,10 +602,10 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
             throw DuckyError("ducky: column '" + name + "' dtype mismatch (target is " +
                              duckdb_type_name(type_ids_[idx]) + ")");
         }
-        int64_t len = (int64_t)arr.shape(0);
-        if (n_rows < 0)
+        int64_t len = static_cast<int64_t>(arr.shape(0));
+        if (n_rows < 0) {
             n_rows = len;
-        else if (len != n_rows) {
+        } else if (len != n_rows) {
             throw DuckyError("ducky: column '" + name + "' has length " + std::to_string(len) +
                              ", expected " + std::to_string(n_rows));
         }
@@ -628,7 +629,7 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
                 (mdt.code != nb::dtype<bool>().code && mdt.code != nb::dtype<uint8_t>().code)) {
                 throw DuckyError("ducky: mask for '" + name + "' must be 1-D bool/uint8");
             }
-            if ((int64_t)m.shape(0) != n_rows) {
+            if (static_cast<int64_t>(m.shape(0)) != n_rows) {
                 throw DuckyError("ducky: mask for '" + name + "' has wrong length");
             }
             mask_arrays[idx] = std::move(m);
@@ -683,19 +684,20 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
 
     // One chunk serves every slice, since duckdb_append_data_chunk copies the data.
     // duckdb_data_chunk_reset restores capacity and all-valid masks.
-    duckdb_data_chunk chunk = duckdb_create_data_chunk(types.data(), (idx_t)types.size());
-    for (int64_t offset = 0; offset < n_rows; offset += (int64_t)vec_size) {
-        idx_t this_n = (idx_t)std::min<int64_t>(vec_size, n_rows - offset);
+    duckdb_data_chunk chunk =
+        duckdb_create_data_chunk(types.data(), static_cast<idx_t>(types.size()));
+    for (int64_t offset = 0; offset < n_rows; offset += static_cast<int64_t>(vec_size)) {
+        idx_t this_n = std::min(vec_size, static_cast<idx_t>(n_rows - offset));
 
         duckdb_data_chunk_reset(chunk);
         duckdb_data_chunk_set_size(chunk, this_n);
 
-        for (idx_t k = 0; k < (idx_t)present.size(); ++k) {
+        for (idx_t k = 0; k < static_cast<idx_t>(present.size()); ++k) {
             idx_t i = present[k];
             duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, k);
             FlatDType d;
             flat_dtype_for(type_ids_[i], d);
-            const uint8_t* src = (const uint8_t*)arrays[i].data();
+            const uint8_t* src = static_cast<const uint8_t*>(arrays[i].data());
             std::memcpy(duckdb_vector_get_data(vec), src + offset * d.elem_size,
                         this_n * d.elem_size);
 
@@ -703,7 +705,7 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
                 duckdb_vector_ensure_validity_writable(vec);
                 uint64_t* validity = duckdb_vector_get_validity(vec);
                 // bool and uint8 masks are both one byte per row.
-                const uint8_t* m = (const uint8_t*)masks[i].data();
+                const uint8_t* m = static_cast<const uint8_t*>(masks[i].data());
                 for (idx_t r = 0; r < this_n; ++r) {
                     duckdb_validity_set_row_validity(validity, r, m[offset + r] != 0);
                 }
@@ -748,7 +750,7 @@ void Appender::append_arrow(nb::object source) {
     auto append_batch = [&](duckdb_arrow_converted_schema converted, ArrowArray* array) {
         // Appending can flush a full buffer (see the constructor).
         release_gil_if_held release;
-        idx_t rows = (idx_t)array->length;
+        idx_t rows = static_cast<idx_t>(array->length);
         idx_t window = duckdb_vector_size();
         if (rows <= window) {
             append_rows(converted, array);
@@ -765,7 +767,8 @@ void Appender::append_arrow(nb::object source) {
     if (nb::hasattr(source, "__arrow_c_stream__")) {
         // The capsule owns the stream, but its schema and batches are ours, hence the guards below.
         nb::object capsule = source.attr("__arrow_c_stream__")();
-        auto* stream = (ArrowArrayStream*)PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream");
+        auto* stream = static_cast<ArrowArrayStream*>(
+            PyCapsule_GetPointer(capsule.ptr(), "arrow_array_stream"));
         if (!stream) {
             PyErr_Clear();
             throw DuckyError(
@@ -801,8 +804,9 @@ void Appender::append_arrow(nb::object source) {
         // No guards here: the schema and array capsules release their structs when `pair` drops.
         // append_batch nulls the array's release once it has consumed it, which the capsule honors.
         nb::tuple pair = nb::cast<nb::tuple>(source.attr("__arrow_c_array__")());
-        auto* schema = (ArrowSchema*)PyCapsule_GetPointer(pair[0].ptr(), "arrow_schema");
-        auto* array = (ArrowArray*)PyCapsule_GetPointer(pair[1].ptr(), "arrow_array");
+        auto* schema =
+            static_cast<ArrowSchema*>(PyCapsule_GetPointer(pair[0].ptr(), "arrow_schema"));
+        auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(pair[1].ptr(), "arrow_array"));
         if (!schema || !array) {
             PyErr_Clear();
             throw DuckyError("ducky: __arrow_c_array__ did not return (schema, array) capsules");

@@ -1,0 +1,18 @@
+# Google's C++ style and the bugprone checks, for src/cpp.
+# Run with a build tree's compilation database:
+#   run-clang-tidy -p build/clangd 'src/cpp/.*\.cpp'
+# Apply fixes only from a run without compile errors, or clang's guesses at those are applied too.
+#
+# Left out:
+#   bugprone-easily-swappable-parameters   flags most C API wrappers
+#   bugprone-signed-bitwise                CPython's macros shift and mask signed ints
+#   bugprone-unhandled-exception-at-new    a failed allocation is not handled anywhere
+Checks: >
+  -*,
+  bugprone-*,
+  google-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-signed-bitwise,
+  -bugprone-unhandled-exception-at-new
+HeaderFilterRegex: '.*/src/cpp/.*'
+FormatStyle: file

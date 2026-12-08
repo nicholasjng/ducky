@@ -22,7 +22,7 @@ namespace {
 // States DuckDB initializes but never fills, and empty merge sources, cost no Python call.
 using AggState = void*;
 
-PyObject*& slot(AggState state) { return *(PyObject**)state; }
+PyObject*& slot(AggState state) { return *static_cast<PyObject**>(state); }
 
 void agg_state_size(duckdb_v2_aggregate_function_size_info_handle info,
                     duckdb_v2_error_info_handle* err) {
@@ -76,7 +76,7 @@ AggregateUDFContext* context_of(Info info, Getter getter) {
     V2Error e;
     void* user_data = nullptr;
     e.check(getter(info, &user_data, e.out()));
-    return (AggregateUDFContext*)user_data;
+    return static_cast<AggregateUDFContext*>(user_data);
 }
 
 void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
@@ -90,7 +90,7 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
         if (n == 0) return;
         AggState* states = nullptr;
         e.check(duckdb_v2_aggregate_function_update_get_states(info, &states, e.out()));
-        idx_t n_cols = (idx_t)ctx->param_types.size();
+        idx_t n_cols = static_cast<idx_t>(ctx->param_types.size());
         // Flat arguments, which v2 hands over as they come.
         std::vector<duckdb_v2_vector_view> views(n_cols);
         for (idx_t c = 0; c < n_cols; ++c) {
@@ -129,7 +129,7 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
             size_t shape[1] = {selection.size()};
             nb::list args;
             for (idx_t c = 0; c < n_cols; ++c) {
-                const uint8_t* src = (const uint8_t*)views[c].data;
+                const uint8_t* src = static_cast<const uint8_t*>(views[c].data);
                 size_t elem_size = ctx->param_types[c]->size;
                 auto buf = std::make_unique<uint8_t[]>(selection.size() * elem_size);
                 for (size_t r = 0; r < selection.size(); ++r) {
@@ -137,7 +137,8 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
                                 elem_size);
                 }
                 uint8_t* raw = buf.get();
-                nb::capsule owner(buf.release(), [](void* p) noexcept { delete[] (uint8_t*)p; });
+                nb::capsule owner(buf.release(),
+                                  [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
                 args.append(nb::ndarray<nb::numpy, nb::ro>(raw, 1, shape, owner, nullptr,
                                                            ctx->param_types[c]->dtype()));
             }
@@ -152,10 +153,10 @@ void agg_update(duckdb_v2_aggregate_function_update_info_handle info,
         }
         if (single_state && all_rows) {
             // Owner-less arrays: nanobind hands Python a copy, which the caller may keep.
-            size_t shape[1] = {(size_t)n};
+            size_t shape[1] = {static_cast<size_t>(n)};
             nb::list args;
             for (idx_t c = 0; c < n_cols; ++c) {
-                void* data = (void*)views[c].data;
+                void* data = const_cast<void*>(views[c].data);
                 args.append(nb::ndarray<nb::numpy, nb::ro>(data, 1, shape, nb::handle(), nullptr,
                                                            ctx->param_types[c]->dtype()));
             }
@@ -218,7 +219,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
         e.check(duckdb_v2_aggregate_function_finalize_get_result_offset(info, &offset, e.out()));
         void* data = nullptr;
         e.check(duckdb_v2_vector_get_data_mutable(result, &data, e.out()));
-        uint8_t* out = (uint8_t*)data;
+        uint8_t* out = static_cast<uint8_t*>(data);
         uint64_t* validity = nullptr;
         size_t elem_size = ctx->return_type->size;
         nb::dlpack::dtype want = ctx->return_type->dtype();
@@ -232,21 +233,21 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
                     e.check(duckdb_v2_vector_flat_get_validity_mutable(result, &validity, e.out()));
                 }
                 idx_t row = offset + i;
-                validity[row / 64] &= ~((uint64_t)1 << (row % 64));
+                validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
                 continue;
             }
 
             uint8_t* cell = out + (offset + i) * elem_size;
-            if (want.code == (uint8_t)nb::dlpack::dtype_code::Bool && want.bits == 8) {
+            if (want.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Bool) && want.bits == 8) {
                 // Truthiness, so numpy.bool and other bool-like scalars work.
                 int truth = PyObject_IsTrue(val.ptr());
                 if (truth < 0) throw nb::python_error();
                 *cell = truth ? 1 : 0;
-            } else if (want.code == (uint8_t)nb::dlpack::dtype_code::Int) {
+            } else if (want.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Int)) {
                 int64_t v = nb::cast<int64_t>(val);
                 // Range-checked before truncating, like table.cpp's checked_signed.
                 if (elem_size < 8) {
-                    int64_t bits = (int64_t)elem_size * 8;
+                    int64_t bits = static_cast<int64_t>(elem_size) * 8;
                     int64_t lo = -(INT64_C(1) << (bits - 1));
                     int64_t hi = (INT64_C(1) << (bits - 1)) - 1;
                     if (v < lo || v > hi) {
@@ -255,7 +256,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
                     }
                 }
                 std::memcpy(cell, &v, elem_size);
-            } else if (want.code == (uint8_t)nb::dlpack::dtype_code::UInt) {
+            } else if (want.code == static_cast<uint8_t>(nb::dlpack::dtype_code::UInt)) {
                 uint64_t v = nb::cast<uint64_t>(val);
                 if (elem_size < 8) {
                     uint64_t hi = (UINT64_C(1) << (elem_size * 8)) - 1;
@@ -268,7 +269,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
             } else {
                 double v = nb::cast<double>(val);
                 if (elem_size == 4) {
-                    float f = (float)v;
+                    float f = static_cast<float>(v);
                     std::memcpy(cell, &f, 4);
                 } else {
                     std::memcpy(cell, &v, 8);
