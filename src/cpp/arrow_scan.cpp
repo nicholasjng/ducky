@@ -19,6 +19,8 @@ namespace ducky {
 namespace {
 
 const char* const kScanFunction = "ducky_arrow_scan";
+// How a scan's column list names the empty virtual column: 2^63 plus its enum value.
+constexpr idx_t kEmptyColumn = (idx_t{1} << 63) + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
 
 std::string lowercase(const std::string& s) {
     std::string out = s;
@@ -62,6 +64,9 @@ struct ArrowScanState {
     ArrowSchema projected{};
     std::shared_ptr<ArrowArray> current;  // projected batch being windowed
     idx_t next_offset = 0;
+    // The query reads no column (count(*)), so batches are counted and not converted.
+    bool rows_only = false;
+    idx_t uncounted_rows = 0;  // of the batch last pulled
     bool done = false;
 
     // Destroyed via gil_delete (the capsule is a Python object).
@@ -239,6 +244,30 @@ ArrowArray next_window(ArrowScanState& s) {
     return window;
 }
 
+// The size of the next chunk of a scan that reads no column, 0 at the end.
+// Requires the scan state's lock, and takes the GIL only while the producer runs.
+idx_t next_row_count(ArrowScanState& s) {
+    while (s.uncounted_rows == 0) {
+        if (s.done) return 0;
+        ArrowArray array{};
+        {
+            nb::gil_scoped_acquire gil;
+            if (s.stream->get_next(s.stream, &array) != 0) {
+                throw_stream_error(s.stream, "get_next");
+            }
+        }
+        if (!array.release) {  // end of stream
+            s.done = true;
+            return 0;
+        }
+        ArrayRelease array_guard{&array};
+        s.uncounted_rows = static_cast<idx_t>(array.length);
+    }
+    idx_t count = std::min(duckdb_vector_size(), s.uncounted_rows);
+    s.uncounted_rows -= count;
+    return count;
+}
+
 std::string scan_key(duckdb_v2_function_bind_info_handle info) {
     V2Error err;
     V2Value value;
@@ -364,6 +393,10 @@ void arrow_scan_init(duckdb_v2_data_source_init_global_info_handle info,
         for (idx_t i = 0; i < n_out; ++i) {
             idx_t col = 0;
             e.check(duckdb_v2_data_source_init_global_get_column_index(info, i, &col, e.out()));
+            if (col == kEmptyColumn) {  // the only column of a scan that reads none
+                s->rows_only = true;
+                continue;
+            }
             s->projection.push_back(col);
             s->projected_children.push_back(schema.children[col]);
         }
@@ -389,10 +422,12 @@ void arrow_scan_init_local(duckdb_v2_data_source_init_local_info_handle info,
         e.check(duckdb_v2_data_source_init_local_get_bind_data(info, &bind_data, e.out()));
         auto* s = static_cast<ArrowScanState*>(global_state);
         auto local = std::make_unique<ArrowScanLocal>();
-        e.check(duckdb_v2_arrow_importer_create(context, &s->projected, duckdb_vector_size(),
-                                                local->importer.out(), e.out()),
-                "ducky: failed to convert the Arrow schema of '" +
-                    (static_cast<ArrowScanBind*>(bind_data))->key + "': ");
+        if (!s->rows_only) {
+            e.check(duckdb_v2_arrow_importer_create(context, &s->projected, duckdb_vector_size(),
+                                                    local->importer.out(), e.out()),
+                    "ducky: failed to convert the Arrow schema of '" +
+                        (static_cast<ArrowScanBind*>(bind_data))->key + "': ");
+        }
         v2_set_owned(&duckdb_v2_data_source_init_local_set_local_state, info, std::move(local),
                      &plain_delete<ArrowScanLocal>, e);
     });
@@ -409,6 +444,22 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         auto* s = static_cast<ArrowScanState*>(global_state);
         auto* local = static_cast<ArrowScanLocal*>(local_state);
         const std::string failed = "ducky: failed to convert an Arrow batch to a DuckDB chunk: ";
+
+        if (s->rows_only) {
+            idx_t count = 0;
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                count = next_row_count(*s);
+            }
+            if (count == 0) return;  // an empty output ends the scan
+            // The empty column's vector carries the row count and no values.
+            duckdb_v2_data_chunk_handle output = nullptr;
+            duckdb_v2_vector_handle rows = nullptr;
+            e.check(duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out()));
+            e.check(duckdb_v2_data_chunk_get_vector(output, 0, &rows, e.out()));
+            e.check(duckdb_v2_vector_set_size(rows, count, e.out()));
+            return;
+        }
 
         duckdb_v2_arrow_importer_handle importer = local->importer.get();
         V2DataChunk chunk;
@@ -582,6 +633,9 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
     check(duckdb_v2_data_source_set_exec_callback(source.get(), &arrow_scan_function, err.out()));
     check(duckdb_v2_table_function_set_data_source(f.get(), source.get(), err.out()));
     check(duckdb_v2_table_function_set_projection_pushdown(f.get(), true, err.out()));
+    // Asked for when a query reads no column, so count(*) converts none.
+    check(duckdb_v2_table_function_add_virtual_column(f.get(), DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY,
+                                                      err.out()));
     DUCKDB_V2_ERROR code;
     {
         // Registration takes the client context lock.
