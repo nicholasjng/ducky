@@ -17,7 +17,7 @@
 #include "ducky.hpp"
 #include "function.hpp"
 
-using namespace nb::literals;
+using nb::literals::operator""_a;
 
 namespace {
 
@@ -165,7 +165,7 @@ nb::object timestamp_ns_to_py(int64_t nanos) {
 
 // DuckDB flips the high bit of a UUID's int128 so signed ordering matches UUID ordering.
 nb::object uuid_to_py(duckdb_hugeint value) {
-    uint64_t high = (uint64_t)value.upper ^ (uint64_t(1) << 63);
+    uint64_t high = static_cast<uint64_t>(value.upper) ^ (static_cast<uint64_t>(1) << 63);
     nb::object as_int = combine_128(steal_checked(PyLong_FromUnsignedLongLong(high)), value.lower);
     return py_types().uuid("int"_a = as_int);
 }
@@ -174,22 +174,23 @@ nb::object decimal_to_py(void* data, idx_t row, duckdb_type internal, uint8_t sc
     nb::object unscaled;
     switch (internal) {
         case DUCKDB_TYPE_SMALLINT:
-            unscaled = nb::int_(((int16_t*)data)[row]);
+            unscaled = nb::int_((static_cast<int16_t*>(data))[row]);
             break;
         case DUCKDB_TYPE_INTEGER:
-            unscaled = nb::int_(((int32_t*)data)[row]);
+            unscaled = nb::int_((static_cast<int32_t*>(data))[row]);
             break;
         case DUCKDB_TYPE_BIGINT:
-            unscaled = nb::int_(((int64_t*)data)[row]);
+            unscaled = nb::int_((static_cast<int64_t*>(data))[row]);
             break;
         case DUCKDB_TYPE_HUGEINT:
-            unscaled = hugeint_to_py(((duckdb_hugeint*)data)[row]);
+            unscaled = hugeint_to_py((static_cast<duckdb_hugeint*>(data))[row]);
             break;
         default:
             throw DuckyError("ducky: unexpected DECIMAL storage type");
     }
     // scaleb shifts the decimal point exactly, and the wide context avoids rounding.
-    return py_types().decimal(unscaled).attr("scaleb")(-(int)scale, py_types().decimal_ctx);
+    return py_types().decimal(unscaled).attr("scaleb")(-static_cast<int>(scale),
+                                                       py_types().decimal_ctx);
 }
 
 nb::object interval_to_py(duckdb_interval value) {
@@ -197,7 +198,8 @@ nb::object interval_to_py(duckdb_interval value) {
     // PyDelta_FromDSU takes ints, so normalize in 64 bits first.
     int64_t seconds = floor_div(value.micros, 1000000);
     int64_t micros = value.micros - seconds * 1000000;
-    int64_t days = (int64_t)value.days + (int64_t)value.months * 30 + floor_div(seconds, 86400);
+    int64_t days = static_cast<int64_t>(value.days) + static_cast<int64_t>(value.months) * 30 +
+                   floor_div(seconds, 86400);
     seconds -= floor_div(seconds, 86400) * 86400;
     if (days < -999999999 || days > 999999999) {
         throw DuckyError("ducky: INTERVAL value overflows datetime.timedelta");
@@ -208,11 +210,11 @@ nb::object interval_to_py(duckdb_interval value) {
 idx_t enum_index(void* data, idx_t row, duckdb_type internal) {
     switch (internal) {
         case DUCKDB_TYPE_UTINYINT:
-            return ((uint8_t*)data)[row];
+            return (static_cast<uint8_t*>(data))[row];
         case DUCKDB_TYPE_USMALLINT:
-            return ((uint16_t*)data)[row];
+            return (static_cast<uint16_t*>(data))[row];
         case DUCKDB_TYPE_UINTEGER:
-            return ((uint32_t*)data)[row];
+            return (static_cast<uint32_t*>(data))[row];
         default:
             return 0;
     }
@@ -221,7 +223,8 @@ idx_t enum_index(void* data, idx_t row, duckdb_type internal) {
 // BIT: one byte of padding-bit count, then the bits MSB first.
 // Rendered as a '0'/'1' string, as DuckDB prints it.
 nb::object bit_to_py(const duckdb_string_t& value) {
-    const uint8_t* bytes = (const uint8_t*)duckdb_string_t_data((duckdb_string_t*)&value);
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(
+        duckdb_string_t_data(const_cast<duckdb_string_t*>(&value)));
     idx_t length = duckdb_string_t_length(value);
     if (length < 1) return nb::str("");
     idx_t padding = bytes[0];
@@ -238,13 +241,14 @@ nb::object bit_to_py(const duckdb_string_t& value) {
 // BIGNUM: a 3-byte header whose top bit is set for non-negative values, then the magnitude.
 // The magnitude is big-endian, with its bytes inverted for negative values.
 nb::object bignum_to_py(const duckdb_string_t& value) {
-    const uint8_t* bytes = (const uint8_t*)duckdb_string_t_data((duckdb_string_t*)&value);
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(
+        duckdb_string_t_data(const_cast<duckdb_string_t*>(&value)));
     idx_t length = duckdb_string_t_length(value);
     if (length < 4) throw DuckyError("ducky: malformed BIGNUM value");
     bool negative = (bytes[0] & 0x80) == 0;
-    std::string magnitude((const char*)bytes + 3, length - 3);
+    std::string magnitude(reinterpret_cast<const char*>(bytes) + 3, length - 3);
     if (negative) {
-        for (char& b : magnitude) b = (char)~(uint8_t)b;
+        for (char& b : magnitude) b = static_cast<char>(~static_cast<uint8_t>(b));
     }
     nb::object result =
         py_types().int_from_bytes(nb::bytes(magnitude.data(), magnitude.size()), "big");
@@ -259,74 +263,74 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
 
     switch (decoder.type) {
         case DUCKDB_TYPE_BOOLEAN:
-            return nb::cast(((bool*)data)[row]);
+            return nb::cast((static_cast<bool*>(data))[row]);
         case DUCKDB_TYPE_TINYINT:
-            return nb::cast(((int8_t*)data)[row]);
+            return nb::cast((static_cast<int8_t*>(data))[row]);
         case DUCKDB_TYPE_SMALLINT:
-            return nb::cast(((int16_t*)data)[row]);
+            return nb::cast((static_cast<int16_t*>(data))[row]);
         case DUCKDB_TYPE_INTEGER:
-            return nb::cast(((int32_t*)data)[row]);
+            return nb::cast((static_cast<int32_t*>(data))[row]);
         case DUCKDB_TYPE_BIGINT:
-            return nb::cast(((int64_t*)data)[row]);
+            return nb::cast((static_cast<int64_t*>(data))[row]);
         case DUCKDB_TYPE_UTINYINT:
-            return nb::cast(((uint8_t*)data)[row]);
+            return nb::cast((static_cast<uint8_t*>(data))[row]);
         case DUCKDB_TYPE_USMALLINT:
-            return nb::cast(((uint16_t*)data)[row]);
+            return nb::cast((static_cast<uint16_t*>(data))[row]);
         case DUCKDB_TYPE_UINTEGER:
-            return nb::cast(((uint32_t*)data)[row]);
+            return nb::cast((static_cast<uint32_t*>(data))[row]);
         case DUCKDB_TYPE_UBIGINT:
-            return nb::cast(((uint64_t*)data)[row]);
+            return nb::cast((static_cast<uint64_t*>(data))[row]);
         case DUCKDB_TYPE_HUGEINT:
-            return hugeint_to_py(((duckdb_hugeint*)data)[row]);
+            return hugeint_to_py((static_cast<duckdb_hugeint*>(data))[row]);
         case DUCKDB_TYPE_UHUGEINT:
-            return uhugeint_to_py(((duckdb_uhugeint*)data)[row]);
+            return uhugeint_to_py((static_cast<duckdb_uhugeint*>(data))[row]);
         case DUCKDB_TYPE_FLOAT:
-            return nb::cast(((float*)data)[row]);
+            return nb::cast((static_cast<float*>(data))[row]);
         case DUCKDB_TYPE_DOUBLE:
-            return nb::cast(((double*)data)[row]);
+            return nb::cast((static_cast<double*>(data))[row]);
         case DUCKDB_TYPE_DECIMAL:
             return decimal_to_py(data, row, decoder.internal, decoder.scale);
         case DUCKDB_TYPE_VARCHAR: {
-            auto* s = (duckdb_string_t*)data;
+            auto* s = static_cast<duckdb_string_t*>(data);
             return nb::str(duckdb_string_t_data(&s[row]), duckdb_string_t_length(s[row]));
         }
         case DUCKDB_TYPE_BLOB:
         case DUCKDB_TYPE_GEOMETRY: {  // GEOMETRY is stored as WKB
-            auto* s = (duckdb_string_t*)data;
+            auto* s = static_cast<duckdb_string_t*>(data);
             return nb::bytes(duckdb_string_t_data(&s[row]), duckdb_string_t_length(s[row]));
         }
         case DUCKDB_TYPE_BIT:
-            return bit_to_py(((duckdb_string_t*)data)[row]);
+            return bit_to_py((static_cast<duckdb_string_t*>(data))[row]);
         case DUCKDB_TYPE_BIGNUM:
-            return bignum_to_py(((duckdb_string_t*)data)[row]);
+            return bignum_to_py((static_cast<duckdb_string_t*>(data))[row]);
         case DUCKDB_TYPE_DATE:
-            return date_to_py(((int32_t*)data)[row]);
+            return date_to_py((static_cast<int32_t*>(data))[row]);
         case DUCKDB_TYPE_TIME:
-            return time_to_py(((int64_t*)data)[row]);
+            return time_to_py((static_cast<int64_t*>(data))[row]);
         case DUCKDB_TYPE_TIME_NS:
-            return time_to_py(floor_div(((int64_t*)data)[row], 1000));
+            return time_to_py(floor_div((static_cast<int64_t*>(data))[row], 1000));
         case DUCKDB_TYPE_TIME_TZ:
-            return time_tz_to_py(((uint64_t*)data)[row], decoder.timezones);
+            return time_tz_to_py((static_cast<uint64_t*>(data))[row], decoder.timezones);
         case DUCKDB_TYPE_TIMESTAMP:
-            return timestamp_to_py(((int64_t*)data)[row], false);
+            return timestamp_to_py((static_cast<int64_t*>(data))[row], false);
         case DUCKDB_TYPE_TIMESTAMP_TZ:
-            return timestamp_to_py(((int64_t*)data)[row], true);
+            return timestamp_to_py((static_cast<int64_t*>(data))[row], true);
         case DUCKDB_TYPE_TIMESTAMP_S: {
-            int64_t v = ((int64_t*)data)[row];
+            int64_t v = (static_cast<int64_t*>(data))[row];
             return scaled_timestamp_to_py(v, 1000000,
                                           duckdb_is_finite_timestamp_s(duckdb_timestamp_s{v}));
         }
         case DUCKDB_TYPE_TIMESTAMP_MS: {
-            int64_t v = ((int64_t*)data)[row];
+            int64_t v = (static_cast<int64_t*>(data))[row];
             return scaled_timestamp_to_py(v, 1000,
                                           duckdb_is_finite_timestamp_ms(duckdb_timestamp_ms{v}));
         }
         case DUCKDB_TYPE_TIMESTAMP_NS:
-            return timestamp_ns_to_py(((int64_t*)data)[row]);
+            return timestamp_ns_to_py((static_cast<int64_t*>(data))[row]);
         case DUCKDB_TYPE_UUID:
-            return uuid_to_py(((duckdb_hugeint*)data)[row]);
+            return uuid_to_py((static_cast<duckdb_hugeint*>(data))[row]);
         case DUCKDB_TYPE_INTERVAL:
-            return interval_to_py(((duckdb_interval*)data)[row]);
+            return interval_to_py((static_cast<duckdb_interval*>(data))[row]);
         case DUCKDB_TYPE_SQLNULL:
             return nb::none();
         case DUCKDB_TYPE_ENUM: {
@@ -337,11 +341,11 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
             return decoder.enum_values[index];
         }
         case DUCKDB_TYPE_LIST: {
-            duckdb_list_entry entry = ((duckdb_list_entry*)data)[row];
+            duckdb_list_entry entry = (static_cast<duckdb_list_entry*>(data))[row];
             duckdb_vector child = duckdb_list_vector_get_child(vector);
             void* child_data = duckdb_vector_get_data(child);
             uint64_t* child_validity = duckdb_vector_get_validity(child);
-            nb::object items = steal_checked(PyList_New((Py_ssize_t)entry.length));
+            nb::object items = steal_checked(PyList_New(static_cast<Py_ssize_t>(entry.length)));
             for (idx_t k = 0; k < entry.length; ++k) {
                 nb::object item = convert_cell(decoder.children[0], child, child_data,
                                                child_validity, entry.offset + k);
@@ -354,7 +358,7 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
             duckdb_vector child = duckdb_array_vector_get_child(vector);
             void* child_data = duckdb_vector_get_data(child);
             uint64_t* child_validity = duckdb_vector_get_validity(child);
-            nb::object items = steal_checked(PyList_New((Py_ssize_t)size));
+            nb::object items = steal_checked(PyList_New(static_cast<Py_ssize_t>(size)));
             for (idx_t k = 0; k < size; ++k) {
                 nb::object item = convert_cell(decoder.children[0], child, child_data,
                                                child_validity, row * size + k);
@@ -364,7 +368,7 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
         }
         case DUCKDB_TYPE_STRUCT: {
             nb::dict fields;
-            for (idx_t c = 0; c < (idx_t)decoder.children.size(); ++c) {
+            for (idx_t c = 0; c < static_cast<idx_t>(decoder.children.size()); ++c) {
                 duckdb_vector child = duckdb_struct_vector_get_child(vector, c);
                 fields[decoder.names[c]] = convert_value(decoder.children[c], child, row);
             }
@@ -374,14 +378,15 @@ nb::object convert_cell(CellDecoder& decoder, duckdb_vector vector, void* data, 
             // Physical layout: STRUCT(tag UTINYINT, member_0, member_1, ...).
             // The tag selects the member.
             duckdb_vector tags = duckdb_struct_vector_get_child(vector, 0);
-            uint8_t tag = ((uint8_t*)duckdb_vector_get_data(tags))[row];
+            uint8_t tag = (static_cast<uint8_t*>(duckdb_vector_get_data(tags)))[row];
             if (tag >= decoder.children.size()) throw DuckyError("ducky: UNION tag out of range");
-            duckdb_vector member = duckdb_struct_vector_get_child(vector, (idx_t)tag + 1);
+            duckdb_vector member =
+                duckdb_struct_vector_get_child(vector, static_cast<idx_t>(tag) + 1);
             return convert_value(decoder.children[tag], member, row);
         }
         case DUCKDB_TYPE_MAP: {
             // Physical layout: LIST(STRUCT(key, value)).
-            duckdb_list_entry entry = ((duckdb_list_entry*)data)[row];
+            duckdb_list_entry entry = (static_cast<duckdb_list_entry*>(data))[row];
             duckdb_vector pairs = duckdb_list_vector_get_child(vector);
             duckdb_vector keys = duckdb_struct_vector_get_child(pairs, 0);
             duckdb_vector values = duckdb_struct_vector_get_child(pairs, 1);
@@ -533,7 +538,7 @@ struct FastBatch {
 void fast_release_child(ArrowArray* a) { a->release = nullptr; }  // root owns the memory
 
 void fast_release_root(ArrowArray* a) {
-    delete (FastBatch*)a->private_data;  // ~FastBatch frees the buffers
+    delete static_cast<FastBatch*>(a->private_data);  // ~FastBatch frees the buffers
     a->release = nullptr;
     a->private_data = nullptr;
 }
@@ -542,7 +547,7 @@ void fast_release_root(ArrowArray* a) {
 void mark_nulls(FastBatch* b, uint8_t*& validity, size_t valid_bytes, uint64_t* val, idx_t sz,
                 size_t row_off) {
     if (!validity) {
-        validity = (uint8_t*)b->alloc(valid_bytes);
+        validity = static_cast<uint8_t*>(b->alloc(valid_bytes));
         std::memset(validity, 0xFF, valid_bytes);  // start all-valid
     }
     idx_t r = 0;
@@ -557,7 +562,7 @@ void mark_nulls(FastBatch* b, uint8_t*& validity, size_t valid_bytes, uint64_t* 
     for (; r < sz; ++r) {
         if (!duckdb_validity_row_is_valid(val, r)) {
             size_t bit = row_off + r;
-            validity[bit / 8] &= (uint8_t)~(1u << (bit % 8));
+            validity[bit / 8] &= static_cast<uint8_t>(~(1u << (bit % 8)));
         }
     }
 }
@@ -568,7 +573,7 @@ void finish_fast_batch(std::unique_ptr<FastBatch> b, ArrowArray* out, idx_t tota
         b->child_bufs[c][0] = validities[c];
         ArrowArray& child = b->children[c];
         child = {};
-        child.length = (int64_t)total;
+        child.length = static_cast<int64_t>(total);
         child.null_count = validities[c] ? -1 : 0;  // -1: importer counts lazily
         child.n_buffers = 2;
         child.buffers = b->child_bufs[c].data();
@@ -577,9 +582,9 @@ void finish_fast_batch(std::unique_ptr<FastBatch> b, ArrowArray* out, idx_t tota
     }
 
     *out = {};
-    out->length = (int64_t)total;
+    out->length = static_cast<int64_t>(total);
     out->n_buffers = 1;  // struct validity buffer, null = all valid
-    out->n_children = (int64_t)ncols;
+    out->n_children = static_cast<int64_t>(ncols);
     out->buffers = b->root_buf;
     out->children = b->child_ptrs.data();
     out->release = fast_release_root;
@@ -587,7 +592,7 @@ void finish_fast_batch(std::unique_ptr<FastBatch> b, ArrowArray* out, idx_t tota
 }
 
 int stream_get_schema(ArrowArrayStream* stream, ArrowSchema* out) {
-    auto* state = (ArrowStreamState*)stream->private_data;
+    auto* state = static_cast<ArrowStreamState*>(stream->private_data);
     V2Error err;
     DUCKDB_V2_ERROR code =
         duckdb_v2_arrow_exporter_get_schema(state->exporter.get(), out, err.out());
@@ -616,8 +621,8 @@ void build_fast_batch_known_total(ArrowStreamState* state, ArrowArray* out, idx_
         for (idx_t c = 0; c < ncols; ++c) {
             size_t width = state->widths[c];
             duckdb_vector v = duckdb_data_chunk_get_vector(scratch.chunk, c);
-            std::memcpy((char*)b->child_bufs[c][1] + row_off * width, duckdb_vector_get_data(v),
-                        sz * width);
+            auto* column = static_cast<char*>(const_cast<void*>(b->child_bufs[c][1]));
+            std::memcpy(column + row_off * width, duckdb_vector_get_data(v), sz * width);
             if (uint64_t* val = duckdb_vector_get_validity(v)) {
                 mark_nulls(b.get(), validities[c], valid_bytes, val, sz, row_off);
             }
@@ -655,7 +660,7 @@ void build_fast_batch(ArrowStreamState* state, ArrowArray* out) {
         size_t row_off = 0;
         for (size_t i = 0; i < pulled.size(); ++i) {
             duckdb_vector v = pulled.vector(i, c);
-            std::memcpy((char*)data + row_off * width, duckdb_vector_get_data(v),
+            std::memcpy(static_cast<char*>(data) + row_off * width, duckdb_vector_get_data(v),
                         pulled.sizes[i] * width);
             if (uint64_t* val = duckdb_vector_get_validity(v)) {
                 mark_nulls(b.get(), validities[c], valid_bytes, val, pulled.sizes[i], row_off);
@@ -668,7 +673,7 @@ void build_fast_batch(ArrowStreamState* state, ArrowArray* out) {
 }
 
 int stream_get_next(ArrowArrayStream* stream, ArrowArray* out) {
-    auto* state = (ArrowStreamState*)stream->private_data;
+    auto* state = static_cast<ArrowStreamState*>(stream->private_data);
     out->release = nullptr;  // Arrow signals end-of-stream with a released array.
     // Nothing below touches Python objects, so workers running Python callbacks can take the GIL.
     release_gil_if_held release;
@@ -701,12 +706,12 @@ int stream_get_next(ArrowArrayStream* stream, ArrowArray* out) {
 }
 
 const char* stream_get_last_error(ArrowArrayStream* stream) {
-    auto* state = (ArrowStreamState*)stream->private_data;
+    auto* state = static_cast<ArrowStreamState*>(stream->private_data);
     return state->last_error.empty() ? nullptr : state->last_error.c_str();
 }
 
 void stream_release(ArrowArrayStream* stream) {
-    auto* state = (ArrowStreamState*)stream->private_data;
+    auto* state = static_cast<ArrowStreamState*>(stream->private_data);
     if (state) {
         state->exporter.reset();
         nb::gil_scoped_acquire gil;  // drop the owner reference under the GIL
@@ -717,7 +722,8 @@ void stream_release(ArrowArrayStream* stream) {
 }
 
 void stream_capsule_destructor(PyObject* capsule) {
-    auto* stream = (ArrowArrayStream*)PyCapsule_GetPointer(capsule, "arrow_array_stream");
+    auto* stream =
+        static_cast<ArrowArrayStream*>(PyCapsule_GetPointer(capsule, "arrow_array_stream"));
     if (stream) {
         if (stream->release) stream->release(stream);
         free(stream);
@@ -798,7 +804,7 @@ TakenRows::TakenRows(V2Collection collection, std::vector<duckdb_logical_type>& 
     err.check(duckdb_v2_column_data_collection_worker_scan_state_create(collection_.get(),
                                                                         worker_.out(), err.out()),
               failed);
-    scratch_ = duckdb_create_data_chunk(types.data(), (idx_t)types.size());
+    scratch_ = duckdb_create_data_chunk(types.data(), static_cast<idx_t>(types.size()));
 }
 
 TakenRows::~TakenRows() { duckdb_destroy_data_chunk(&scratch_); }
@@ -924,7 +930,7 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
         fast &= widths[c] != 0;
     }
 
-    auto* stream = (ArrowArrayStream*)calloc(1, sizeof(ArrowArrayStream));
+    auto* stream = static_cast<ArrowArrayStream*>(calloc(1, sizeof(ArrowArrayStream)));
     if (!stream) throw std::bad_alloc();
     auto* state = new ArrowStreamState{};
     state->owner = self;
@@ -1011,7 +1017,7 @@ Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
     if (result_type == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS && !buffered_.empty() &&
         duckdb_data_chunk_get_size(buffered_.front()) > 0) {
         duckdb_vector count = duckdb_data_chunk_get_vector(buffered_.front(), 0);
-        rows_changed_ = ((int64_t*)duckdb_vector_get_data(count))[0];
+        rows_changed_ = (static_cast<int64_t*>(duckdb_vector_get_data(count)))[0];
     }
 }
 
@@ -1105,7 +1111,7 @@ duckdb_data_chunk Result::copy_rows(duckdb_data_chunk chunk, idx_t offset, idx_t
         if (!sel) {
             sel = duckdb_create_selection_vector(end);
             sel_t* index = duckdb_selection_vector_get_data_ptr(sel);
-            for (idx_t i = 0; i < end; ++i) index[i] = (sel_t)i;
+            for (idx_t i = 0; i < end; ++i) index[i] = static_cast<sel_t>(i);
         }
         duckdb_vector_copy_sel(source, target, sel, end, offset, 0);
     }
@@ -1197,7 +1203,7 @@ nb::object Result::build_row() {
     ensure_decoders();
     idx_t row = cursor_++;
     // Own the partial tuple across conversion errors.
-    nb::object tuple = steal_checked(PyTuple_New((Py_ssize_t)column_count_));
+    nb::object tuple = steal_checked(PyTuple_New(static_cast<Py_ssize_t>(column_count_)));
     for (idx_t c = 0; c < column_count_; ++c) {
         const ColumnCursor& cur = cursors_[c];
         nb::object value = convert_cell(decoders_[c], cur.vector, cur.data, cur.validity, row);
@@ -1224,12 +1230,13 @@ nb::list Result::fetchall() {
     // A known row count sizes the list once, so it never regrows.
     std::optional<idx_t> remaining = remaining_rows_locked();
     if (remaining && *remaining > 0) {
-        PyObject* list = PyList_New((Py_ssize_t)*remaining);
+        PyObject* list = PyList_New(static_cast<Py_ssize_t>(*remaining));
         if (!list) throw nb::python_error();
         nb::list out = nb::steal<nb::list>(list);
         for (idx_t i = 0; i < *remaining; ++i) {
             if (!ensure_row()) {  // defensive, since a materialized count is exact
-                if (PyList_SetSlice(list, (Py_ssize_t)i, (Py_ssize_t)*remaining, nullptr) < 0) {
+                if (PyList_SetSlice(list, static_cast<Py_ssize_t>(i),
+                                    static_cast<Py_ssize_t>(*remaining), nullptr) < 0) {
                     throw nb::python_error();
                 }
                 return out;
@@ -1339,9 +1346,11 @@ void fill_numpy_nulls(char* dst, uint64_t* validity, idx_t count, size_t span,
     for (idx_t r = 0; r < count; ++r) {
         if (duckdb_validity_row_is_valid(validity, r)) continue;
         if (plan.type == DUCKDB_TYPE_DOUBLE) {
-            std::fill_n((double*)dst + r * span, span, std::numeric_limits<double>::quiet_NaN());
+            std::fill_n(reinterpret_cast<double*>(dst) + r * span, span,
+                        std::numeric_limits<double>::quiet_NaN());
         } else if (plan.type == DUCKDB_TYPE_FLOAT) {
-            std::fill_n((float*)dst + r * span, span, std::numeric_limits<float>::quiet_NaN());
+            std::fill_n(reinterpret_cast<float*>(dst) + r * span, span,
+                        std::numeric_limits<float>::quiet_NaN());
         } else {
             throw DuckyError(std::string("ducky: to_numpy: column '") + name + "' (" +
                              duckdb_type_name(plan.type) +
@@ -1389,7 +1398,7 @@ nb::object wrap_numpy(const NumpyColumnPlan& p, char* buf, idx_t total, nb::obje
         nb::ndarray<nb::numpy> raw(buf, 1, byte_shape, owner, nullptr, p.dtype);
         return nb::cast(raw).attr("view")(p.struct_view);
     }
-    std::vector<size_t> shape{(size_t)total};
+    std::vector<size_t> shape{static_cast<size_t>(total)};
     shape.insert(shape.end(), p.array.dims.begin(), p.array.dims.end());
     return nb::cast(
         nb::ndarray<nb::numpy>(buf, shape.size(), shape.data(), owner, nullptr, p.dtype));
@@ -1399,7 +1408,7 @@ nb::object wrap_numpy(const NumpyColumnPlan& p, char* buf, idx_t total, nb::obje
 nb::capsule numpy_buffer(size_t bytes, char*& buf) {
     void* p = bytes ? std::malloc(bytes) : nullptr;
     if (bytes && !p) throw std::bad_alloc();
-    buf = (char*)p;
+    buf = static_cast<char*>(p);
     return nb::capsule(p, [](void* q) noexcept { std::free(q); });
 }
 
@@ -1431,7 +1440,7 @@ nb::object Result::fetch_numpy_chunk(bool fill_nulls) {
     nb::dict out;
     const std::vector<std::string>& names = schema_->names;
     idx_t size = c.size();
-    for (idx_t i = 0; i < (idx_t)names.size(); ++i) {
+    for (idx_t i = 0; i < static_cast<idx_t>(names.size()); ++i) {
         duckdb_vector v = duckdb_data_chunk_get_vector(chunk, i);
         if (fill_nulls && has_nulls(v, size, plans[i].array)) {
             char* buf;
@@ -1471,10 +1480,11 @@ struct GrowBuffer {
 
     char* extend(size_t bytes) {
         if (size + bytes > capacity) {
-            size_t grown = std::max({size + bytes, capacity + capacity / 2, (size_t)1 << 16});
+            size_t grown =
+                std::max({size + bytes, capacity + capacity / 2, static_cast<size_t>(1) << 16});
             void* moved = std::realloc(data, grown);
             if (!moved) throw std::bad_alloc();
-            data = (char*)moved;
+            data = static_cast<char*>(moved);
             capacity = grown;
         }
         char* out = data + size;
@@ -1484,10 +1494,11 @@ struct GrowBuffer {
     // Trimmed first: geometric growth leaves up to a third of the buffer unused.
     nb::capsule release(char*& out) {
         if (size > 0 && size < capacity) {
-            if (void* trimmed = std::realloc(data, size)) data = (char*)trimmed;
+            if (void* trimmed = std::realloc(data, size)) data = static_cast<char*>(trimmed);
         }
         // A capsule cannot hold a null pointer.
-        if (!data && !(data = (char*)std::malloc(1))) throw std::bad_alloc();
+        if (!data) data = static_cast<char*>(std::malloc(1));
+        if (!data) throw std::bad_alloc();
         out = data;
         data = nullptr;
         size = capacity = 0;
@@ -1512,7 +1523,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
         if (it == schema_->name_to_idx.end()) {
             throw DuckyError("ducky: to_numpy_folds: unknown column '" + name + "'");
         }
-        return (idx_t)it->second;
+        return static_cast<idx_t>(it->second);
     };
     idx_t bucket_column = index_of(bucket);
     if (types_[bucket_column] != DUCKDB_TYPE_BIGINT) {
@@ -1520,8 +1531,9 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
     }
     std::vector<NumpyColumnPlan> plans(column_count_);
     for (idx_t c = 0; c < column_count_; ++c) {
-        if (c != bucket_column)
+        if (c != bucket_column) {
             plans[c] = plan_column(types_[c], column_types_[c], schema_->names[c]);
+        }
     }
 
     std::vector<bool> grouped(column_count_, false);
@@ -1584,7 +1596,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             idx_t rows = duckdb_data_chunk_get_size(chunk.chunk);
             if (rows == 0) continue;
             duckdb_vector key_vector = duckdb_data_chunk_get_vector(chunk.chunk, bucket_column);
-            const int64_t* keys = (const int64_t*)duckdb_vector_get_data(key_vector);
+            const int64_t* keys = static_cast<const int64_t*>(duckdb_vector_get_data(key_vector));
             uint64_t* key_validity = duckdb_vector_get_validity(key_vector);
             fold_of.assign(rows, -1);
             position.assign(rows, 0);
@@ -1593,23 +1605,25 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                 if (key_validity && !duckdb_validity_row_is_valid(key_validity, r)) continue;
                 for (size_t k = 0; k < folds; ++k) {
                     if (keys[r] >= bounds[k] && keys[r] < bounds[k + 1]) {
-                        fold_of[r] = (int32_t)k;
-                        position[r] = (uint32_t)counts[k]++;
+                        fold_of[r] = static_cast<int32_t>(k);
+                        position[r] = static_cast<uint32_t>(counts[k]++);
                         break;
                     }
                 }
             }
             int32_t whole = -1;  // the fold that takes the whole chunk, if one does
             for (size_t k = 0; k < folds; ++k) {
-                if (counts[k] == rows) whole = (int32_t)k;
+                if (counts[k] == rows) whole = static_cast<int32_t>(k);
             }
             for (size_t o = 0; o < outputs.size(); ++o) {
                 const FoldOutput& output = outputs[o];
                 size_t width = output.columns.size();
                 size_t size = plans[output.columns[0]].elem_size;
                 for (size_t k = 0; k < folds; ++k) {
-                    dst[k] = counts[k] ? buffers[k][o].extend((size_t)counts[k] * size * width)
-                                       : nullptr;
+                    dst[k] =
+                        counts[k]
+                            ? buffers[k][o].extend(static_cast<size_t>(counts[k]) * size * width)
+                            : nullptr;
                 }
                 for (size_t j = 0; j < width; ++j) {
                     idx_t c = output.columns[j];
@@ -1619,7 +1633,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                         continue;
                     }
                     // NULL filling works on contiguous rows, so the rows are routed from a copy.
-                    scratch.resize((size_t)rows * size);
+                    scratch.resize(static_cast<size_t>(rows) * size);
                     copy_numpy_values(scratch.data(), v, rows, plans[c], schema_->names[c]);
                     const char* src = scratch.data();
 #define DUCKY_ROUTE(T)                                                                  \
@@ -1642,8 +1656,8 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                             for (idx_t r = 0; r < rows; ++r) {
                                 int32_t k = fold_of[r];
                                 if (k < 0) continue;
-                                std::memcpy(dst[k] + (size_t)position[r] * size, src + r * size,
-                                            size);
+                                std::memcpy(dst[k] + static_cast<size_t>(position[r]) * size,
+                                            src + r * size, size);
                             }
                     }
 #undef DUCKY_ROUTE
@@ -1666,7 +1680,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             char* data = nullptr;
             nb::capsule owner = buffers[k][o].release(data);
             if (output.matrix) {
-                size_t shape[2] = {(size_t)totals[k], output.columns.size()};
+                size_t shape[2] = {static_cast<size_t>(totals[k]), output.columns.size()};
                 fold[output.name.c_str()] =
                     nb::cast(nb::ndarray<nb::numpy>(data, 2, shape, owner, nullptr, plan.dtype));
             } else {

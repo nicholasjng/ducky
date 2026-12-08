@@ -15,16 +15,16 @@ namespace pydt {
 [[maybe_unused]] static duckdb_date date_to_duckdb(PyObject* raw) {
     duckdb_date_struct s{};
     s.year = PyDateTime_GET_YEAR(raw);
-    s.month = (int8_t)PyDateTime_GET_MONTH(raw);
-    s.day = (int8_t)PyDateTime_GET_DAY(raw);
+    s.month = static_cast<int8_t>(PyDateTime_GET_MONTH(raw));
+    s.day = static_cast<int8_t>(PyDateTime_GET_DAY(raw));
     return duckdb_to_date(s);
 }
 
 [[maybe_unused]] static duckdb_time time_to_duckdb(PyObject* raw) {
     duckdb_time_struct s{};
-    s.hour = (int8_t)PyDateTime_TIME_GET_HOUR(raw);
-    s.min = (int8_t)PyDateTime_TIME_GET_MINUTE(raw);
-    s.sec = (int8_t)PyDateTime_TIME_GET_SECOND(raw);
+    s.hour = static_cast<int8_t>(PyDateTime_TIME_GET_HOUR(raw));
+    s.min = static_cast<int8_t>(PyDateTime_TIME_GET_MINUTE(raw));
+    s.sec = static_cast<int8_t>(PyDateTime_TIME_GET_SECOND(raw));
     s.micros = PyDateTime_TIME_GET_MICROSECOND(raw);
     return duckdb_to_time(s);
 }
@@ -34,20 +34,20 @@ namespace pydt {
     PyObject* raw = val.ptr();
     duckdb_timestamp_struct s{};
     s.date.year = PyDateTime_GET_YEAR(raw);
-    s.date.month = (int8_t)PyDateTime_GET_MONTH(raw);
-    s.date.day = (int8_t)PyDateTime_GET_DAY(raw);
-    s.time.hour = (int8_t)PyDateTime_DATE_GET_HOUR(raw);
-    s.time.min = (int8_t)PyDateTime_DATE_GET_MINUTE(raw);
-    s.time.sec = (int8_t)PyDateTime_DATE_GET_SECOND(raw);
+    s.date.month = static_cast<int8_t>(PyDateTime_GET_MONTH(raw));
+    s.date.day = static_cast<int8_t>(PyDateTime_GET_DAY(raw));
+    s.time.hour = static_cast<int8_t>(PyDateTime_DATE_GET_HOUR(raw));
+    s.time.min = static_cast<int8_t>(PyDateTime_DATE_GET_MINUTE(raw));
+    s.time.sec = static_cast<int8_t>(PyDateTime_DATE_GET_SECOND(raw));
     s.time.micros = PyDateTime_DATE_GET_MICROSECOND(raw);
     int64_t micros = duckdb_to_timestamp(s).micros;
     nanobind::object offset = val.attr("utcoffset")();
     if (!offset.is_none()) {
         PyObject* d = offset.ptr();
-        int64_t off = ((int64_t)PyDateTime_DELTA_GET_DAYS(d) * 86400 +
-                       (int64_t)PyDateTime_DELTA_GET_SECONDS(d)) *
+        int64_t off = (static_cast<int64_t>(PyDateTime_DELTA_GET_DAYS(d)) * 86400 +
+                       static_cast<int64_t>(PyDateTime_DELTA_GET_SECONDS(d))) *
                           1000000 +
-                      (int64_t)PyDateTime_DELTA_GET_MICROSECONDS(d);
+                      static_cast<int64_t>(PyDateTime_DELTA_GET_MICROSECONDS(d));
         micros -= off;
     }
     return micros;

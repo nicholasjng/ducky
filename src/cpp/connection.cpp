@@ -22,8 +22,6 @@
 
 namespace {
 
-using namespace nb::literals;
-
 struct BindTypes {
     nb::type_object decimal;          // decimal.Decimal
     nb::type_object uuid;             // uuid.UUID
@@ -102,10 +100,13 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     // Uses the exact digits, since Decimal arithmetic rounds to the context precision (default 28).
     int64_t exp = nb::cast<int64_t>(exponent);
     std::string digits;
-    for (nb::handle d : parts.attr("digits")) digits.push_back((char)('0' + nb::cast<int>(d)));
-    if (exp > 0) digits.append((size_t)exp, '0');
+    for (nb::handle d : parts.attr("digits")) {
+        digits.push_back(static_cast<char>('0' + nb::cast<int>(d)));
+    }
+    if (exp > 0) digits.append(static_cast<size_t>(exp), '0');
     size_t first = digits.find_first_not_of('0');
-    int64_t significant = first == std::string::npos ? 1 : (int64_t)(digits.size() - first);
+    int64_t significant =
+        first == std::string::npos ? 1 : static_cast<int64_t>(digits.size() - first);
     int64_t scale = exp < 0 ? -exp : 0;
     int64_t width = significant > scale ? significant : (scale > 0 ? scale : 1);
     nb::object unscaled = steal_or_throw(PyLong_FromString(digits.c_str(), nullptr, 10));
@@ -118,7 +119,8 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     }
     uint64_t lo = 0, hi = 0;
     py_long_to_int128(unscaled, /*is_signed=*/true, lo, hi);
-    return duckdb_decimal{(uint8_t)width, (uint8_t)scale, duckdb_hugeint{lo, (int64_t)hi}};
+    return duckdb_decimal{static_cast<uint8_t>(width), static_cast<uint8_t>(scale),
+                          duckdb_hugeint{lo, static_cast<int64_t>(hi)}};
 }
 
 // The untyped NULL's type, which only parsing "NULL" creates.
@@ -195,40 +197,44 @@ DUCKDB_V2_ERROR V2Parameters::convert_int(int64_t v, DUCKDB_V2_LOGICAL_TYPE_ID p
     switch (planned) {
         case DUCKDB_V2_LOGICAL_TYPE_ID_TINYINT:
             if (v >= INT8_MIN && v <= INT8_MAX) {
-                return duckdb_v2_value_create_tinyint(factory_, (int8_t)v, out, err);
+                return duckdb_v2_value_create_tinyint(factory_, static_cast<int8_t>(v), out, err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_SMALLINT:
             if (v >= INT16_MIN && v <= INT16_MAX) {
-                return duckdb_v2_value_create_smallint(factory_, (int16_t)v, out, err);
+                return duckdb_v2_value_create_smallint(factory_, static_cast<int16_t>(v), out, err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER:
             if (v >= INT32_MIN && v <= INT32_MAX) {
-                return duckdb_v2_value_create_int(factory_, (int32_t)v, out, err);
+                return duckdb_v2_value_create_int(factory_, static_cast<int32_t>(v), out, err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UTINYINT:
             if (v >= 0 && v <= UINT8_MAX) {
-                return duckdb_v2_value_create_utinyint(factory_, (uint8_t)v, out, err);
+                return duckdb_v2_value_create_utinyint(factory_, static_cast<uint8_t>(v), out, err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_USMALLINT:
             if (v >= 0 && v <= UINT16_MAX) {
-                return duckdb_v2_value_create_usmallint(factory_, (uint16_t)v, out, err);
+                return duckdb_v2_value_create_usmallint(factory_, static_cast<uint16_t>(v), out,
+                                                        err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UINTEGER:
-            if (v >= 0 && v <= (int64_t)UINT32_MAX) {
-                return duckdb_v2_value_create_uint(factory_, (uint32_t)v, out, err);
+            if (v >= 0 && v <= static_cast<int64_t>(UINT32_MAX)) {
+                return duckdb_v2_value_create_uint(factory_, static_cast<uint32_t>(v), out, err);
             }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_UBIGINT:
-            if (v >= 0) return duckdb_v2_value_create_ubigint(factory_, (uint64_t)v, out, err);
+            if (v >= 0) {
+                return duckdb_v2_value_create_ubigint(factory_, static_cast<uint64_t>(v), out, err);
+            }
             break;
         case DUCKDB_V2_LOGICAL_TYPE_ID_HUGEINT: {
             // Any int64 fits, sign-extended into the upper half.
-            duckdb_v2_hugeint_t h{(uint64_t)v, v < 0 ? (int64_t)-1 : (int64_t)0};
+            duckdb_v2_hugeint_t h{static_cast<uint64_t>(v),
+                                  v < 0 ? static_cast<int64_t>(-1) : static_cast<int64_t>(0)};
             return duckdb_v2_value_create_hugeint(factory_, &h, out, err);
         }
         default:
@@ -276,7 +282,7 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         uint64_t lo = 0, hi = 0;
         py_long_to_int128(value, /*is_signed=*/negative, lo, hi);
         if (negative) {
-            duckdb_v2_hugeint_t h{lo, (int64_t)hi};
+            duckdb_v2_hugeint_t h{lo, static_cast<int64_t>(hi)};
             return made(duckdb_v2_value_create_hugeint(factory_, &h, &out, err.out()));
         }
         duckdb_v2_uhugeint_t h{lo, hi};
@@ -285,7 +291,8 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
     if (nb::isinstance<nb::float_>(value)) {
         double v = nb::cast<double>(value);
         if (planned == DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT) {
-            return made(duckdb_v2_value_create_float(factory_, (float)v, &out, err.out()));
+            return made(
+                duckdb_v2_value_create_float(factory_, static_cast<float>(v), &out, err.out()));
         }
         return made(duckdb_v2_value_create_double(factory_, v, &out, err.out()));
     }
@@ -293,13 +300,15 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         Py_ssize_t size = 0;
         const char* data = PyUnicode_AsUTF8AndSize(value.ptr(), &size);
         if (!data) throw nb::python_error();
-        return made(duckdb_v2_value_create_varchar(factory_, data, (idx_t)size, &out, err.out()));
+        return made(duckdb_v2_value_create_varchar(factory_, data, static_cast<idx_t>(size), &out,
+                                                   err.out()));
     }
     if (nb::isinstance<nb::bytes>(value)) {
         char* data = nullptr;
         Py_ssize_t size = 0;
         if (PyBytes_AsStringAndSize(value.ptr(), &data, &size) != 0) throw nb::python_error();
-        return made(duckdb_v2_value_create_blob(factory_, data, (idx_t)size, &out, err.out()));
+        return made(
+            duckdb_v2_value_create_blob(factory_, data, static_cast<idx_t>(size), &out, err.out()));
     }
     // datetime.datetime is a subclass of datetime.date, so check it first.
     PyObject* raw = value.ptr();
@@ -310,11 +319,11 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         }
         duckdb_timestamp_struct s{};
         s.date.year = PyDateTime_GET_YEAR(raw);
-        s.date.month = (int8_t)PyDateTime_GET_MONTH(raw);
-        s.date.day = (int8_t)PyDateTime_GET_DAY(raw);
-        s.time.hour = (int8_t)PyDateTime_DATE_GET_HOUR(raw);
-        s.time.min = (int8_t)PyDateTime_DATE_GET_MINUTE(raw);
-        s.time.sec = (int8_t)PyDateTime_DATE_GET_SECOND(raw);
+        s.date.month = static_cast<int8_t>(PyDateTime_GET_MONTH(raw));
+        s.date.day = static_cast<int8_t>(PyDateTime_GET_DAY(raw));
+        s.time.hour = static_cast<int8_t>(PyDateTime_DATE_GET_HOUR(raw));
+        s.time.min = static_cast<int8_t>(PyDateTime_DATE_GET_MINUTE(raw));
+        s.time.sec = static_cast<int8_t>(PyDateTime_DATE_GET_SECOND(raw));
         s.time.micros = PyDateTime_DATE_GET_MICROSECOND(raw);
         return made(duckdb_v2_value_create_timestamp(factory_, duckdb_to_timestamp(s).micros, &out,
                                                      err.out()));
@@ -322,21 +331,21 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
     if (PyDate_Check(raw)) {
         duckdb_date_struct s{};
         s.year = PyDateTime_GET_YEAR(raw);
-        s.month = (int8_t)PyDateTime_GET_MONTH(raw);
-        s.day = (int8_t)PyDateTime_GET_DAY(raw);
+        s.month = static_cast<int8_t>(PyDateTime_GET_MONTH(raw));
+        s.day = static_cast<int8_t>(PyDateTime_GET_DAY(raw));
         return made(duckdb_v2_value_create_date(factory_, duckdb_to_date(s).days, &out, err.out()));
     }
     if (PyTime_Check(raw)) {
         duckdb_time_struct s{};
-        s.hour = (int8_t)PyDateTime_TIME_GET_HOUR(raw);
-        s.min = (int8_t)PyDateTime_TIME_GET_MINUTE(raw);
-        s.sec = (int8_t)PyDateTime_TIME_GET_SECOND(raw);
+        s.hour = static_cast<int8_t>(PyDateTime_TIME_GET_HOUR(raw));
+        s.min = static_cast<int8_t>(PyDateTime_TIME_GET_MINUTE(raw));
+        s.sec = static_cast<int8_t>(PyDateTime_TIME_GET_SECOND(raw));
         s.micros = PyDateTime_TIME_GET_MICROSECOND(raw);
         nb::object offset = value.attr("utcoffset")();
         if (!offset.is_none()) {
             // An aware time keeps its offset as TIME WITH TIME ZONE.
-            int32_t seconds = (int32_t)(PyDateTime_DELTA_GET_DAYS(offset.ptr()) * 86400 +
-                                        PyDateTime_DELTA_GET_SECONDS(offset.ptr()));
+            int32_t seconds = static_cast<int32_t>(PyDateTime_DELTA_GET_DAYS(offset.ptr()) * 86400 +
+                                                   PyDateTime_DELTA_GET_SECONDS(offset.ptr()));
             return made(duckdb_v2_value_create_time_tz(
                 factory_, duckdb_create_time_tz(duckdb_to_time(s).micros, seconds).bits, &out,
                 err.out()));
@@ -364,7 +373,7 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         // UUID.int is unsigned, but storage flips its top bit so UUIDs sort as signed integers.
         uint64_t lo = 0, hi = 0;
         py_long_to_int128(value.attr("int"), /*is_signed=*/false, lo, hi);
-        duckdb_v2_hugeint_t h{lo, (int64_t)(hi ^ (uint64_t(1) << 63))};
+        duckdb_v2_hugeint_t h{lo, static_cast<int64_t>(hi ^ (static_cast<uint64_t>(1) << 63))};
         return made(duckdb_v2_value_create_uuid(factory_, &h, &out, err.out()));
     }
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
@@ -376,9 +385,9 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         // An empty list has no element to take its type from.
         duckdb_v2_logical_type_handle child_type = nullptr;
         if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
-        return made(duckdb_v2_value_create_list(factory_, child_type,
-                                                children.empty() ? nullptr : children.data(),
-                                                (idx_t)children.size(), &out, err.out()));
+        return made(duckdb_v2_value_create_list(
+            factory_, child_type, children.empty() ? nullptr : children.data(),
+            static_cast<idx_t>(children.size()), &out, err.out()));
     }
     if (nb::isinstance<nb::dict>(value)) {
         std::vector<std::string> names;
@@ -397,12 +406,12 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
         std::vector<idx_t> name_lengths;
         for (const std::string& name : names) {
             name_ptrs.push_back(name.data());
-            name_lengths.push_back((idx_t)name.size());
+            name_lengths.push_back(static_cast<idx_t>(name.size()));
         }
         bool empty = names.empty();
         return made(duckdb_v2_value_create_struct(
             factory_, empty ? nullptr : name_ptrs.data(), empty ? nullptr : name_lengths.data(),
-            empty ? nullptr : children.data(), (idx_t)names.size(), &out, err.out()));
+            empty ? nullptr : children.data(), static_cast<idx_t>(names.size()), &out, err.out()));
     }
     // .item() below only unboxes scalars, so an array goes through tolist().
     if (nb::hasattr(value, "tolist") && nb::hasattr(value, "ndim") &&
@@ -426,7 +435,8 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
 }
 
 void arrow_stream_capsule_destructor(PyObject* capsule) {
-    auto* stream = (ArrowArrayStream*)PyCapsule_GetPointer(capsule, "arrow_array_stream");
+    auto* stream =
+        static_cast<ArrowArrayStream*>(PyCapsule_GetPointer(capsule, "arrow_array_stream"));
     if (stream) {
         if (stream->release) stream->release(stream);
         free(stream);
@@ -451,7 +461,7 @@ struct CollectedArrow {
     }
 
     static CollectedArrow& of(ArrowArrayStream* stream) {
-        return *(CollectedArrow*)stream->private_data;
+        return *static_cast<CollectedArrow*>(stream->private_data);
     }
     static int get_schema(ArrowArrayStream* stream, ArrowSchema* out) {
         CollectedArrow& self = of(stream);
@@ -646,7 +656,7 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
 // The object cache's reference to a database's state.
 // The cache drops it when the instance goes, on whichever thread that happens.
 void state_ref_destroy(void* ptr) {
-    auto* ref = (std::shared_ptr<DatabaseState>*)ptr;
+    auto* ref = static_cast<std::shared_ptr<DatabaseState>*>(ptr);
     if (!ref || !Py_IsInitialized()) return;  // the state's Python references leak with it
     nb::gil_scoped_acquire gil;
     delete ref;
@@ -673,7 +683,7 @@ std::shared_ptr<DatabaseState> database_state(duckdb_v2_instance_handle instance
                                                    entry.out(), err.out()));
     void* data = nullptr;
     err.check(duckdb_v2_object_cache_entry_get_data(entry.get(), &data, err.out()));
-    return *(std::shared_ptr<DatabaseState>*)data;
+    return *static_cast<std::shared_ptr<DatabaseState>*>(data);
 }
 
 }  // namespace
@@ -1029,6 +1039,8 @@ bool Connection::closed() const {
     return !handle || !handle->connection;
 }
 
+// close() raises nothing of its own: only a failed allocation or lock could escape.
+// NOLINTNEXTLINE(bugprone-exception-escape)
 Connection::~Connection() { close(); }
 
 void Connection::close() {
@@ -1082,7 +1094,7 @@ int Connection::gc_traverse(visitproc visit, void* arg) const {
 // The Connection owns that reference, so it must not count as an outside owner.
 bool Connection::owns_database_alone() const {
     if (!handle_) return false;
-    long owned = 1 + (last_result_ && last_result_.use_count() == 1 ? 1 : 0);
+    int64_t owned = 1 + (last_result_ && last_result_.use_count() == 1 ? 1 : 0);
     // The object cache holds the state's other reference.
     // A third is another connection to the database, or one of its results.
     return handle_.use_count() == owned && handle_->state.use_count() == 2;
@@ -1158,20 +1170,22 @@ V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query
 int64_t V2Prepared::parameter_index(const std::string& key) const {
     // Named parameters match case-insensitively, as DuckDB binds them.
     auto lower = [](std::string text) {
-        for (char& c : text) c = (char)std::tolower((unsigned char)c);
+        for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return text;
     };
     std::string wanted = lower(key);
     for (size_t i = 0; i < parameter_names_.size(); i++) {
-        if (lower(parameter_names_[i]) == wanted) return (int64_t)i;
+        if (lower(parameter_names_[i]) == wanted) return static_cast<int64_t>(i);
     }
     return -1;
 }
 
 DUCKDB_V2_LOGICAL_TYPE_ID V2Prepared::planned_type(const std::string& key) const {
     int64_t i = parameter_index(key);
-    if (i < 0 || (size_t)i >= parameter_types_.size()) return DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-    return parameter_types_[(size_t)i];
+    if (i < 0 || static_cast<size_t>(i) >= parameter_types_.size()) {
+        return DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+    }
+    return parameter_types_[static_cast<size_t>(i)];
 }
 
 std::vector<std::pair<std::string, std::string>> V2Prepared::columns() const {
@@ -1326,7 +1340,7 @@ nb::object Connection::arrow_collected_stream(const std::string& query, nb::obje
     collected->arrays = collect_arrow(con, collected->result.get());
     stmt.retire();
 
-    auto* stream = (ArrowArrayStream*)calloc(1, sizeof(ArrowArrayStream));
+    auto* stream = static_cast<ArrowArrayStream*>(calloc(1, sizeof(ArrowArrayStream)));
     if (!stream) throw std::bad_alloc();
     stream->get_schema = &CollectedArrow::get_schema;
     stream->get_next = &CollectedArrow::get_next;
@@ -1518,14 +1532,14 @@ void PreparedStatement::executemany(nb::object seq) {
 
 int64_t PreparedStatement::num_parameters() const {
     auto lock = lock_valid();
-    return (int64_t)stmt_->parameter_names().size();
+    return static_cast<int64_t>(stmt_->parameter_names().size());
 }
 
 nb::object PreparedStatement::parameter_name(int64_t index) const {
     auto lock = lock_valid();
     const std::vector<std::string>& names = stmt_->parameter_names();
-    if (index < 1 || index > (int64_t)names.size()) return nb::none();
-    return nb::str(names[(size_t)index - 1].c_str());
+    if (index < 1 || index > static_cast<int64_t>(names.size())) return nb::none();
+    return nb::str(names[static_cast<size_t>(index) - 1].c_str());
 }
 
 std::vector<std::string> PreparedStatement::column_names() const {

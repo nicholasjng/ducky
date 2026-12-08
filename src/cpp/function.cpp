@@ -16,7 +16,7 @@
 
 namespace {
 
-using namespace nb::literals;
+using nb::literals::operator""_a;
 
 template <typename T>
 nb::dlpack::dtype dt() {
@@ -165,7 +165,7 @@ void set_row_null(duckdb_v2_vector_handle vector, uint64_t*& validity, idx_t row
         V2Error e;
         e.check(duckdb_v2_vector_flat_get_validity_mutable(vector, &validity, e.out()));
     }
-    validity[row / 64] &= ~((uint64_t)1 << (row % 64));
+    validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
 }
 
 // DuckDB hands the trampoline only its extra_info slot, so everything lives here.
@@ -199,7 +199,7 @@ void udf_init_trampoline(duckdb_v2_scalar_function_init_info_handle info,
         V2Error e;
         void* user_data = nullptr;
         e.check(duckdb_v2_scalar_function_init_get_user_data(info, &user_data, e.out()));
-        auto* ctx = (UDFContext*)user_data;
+        auto* ctx = static_cast<UDFContext*>(user_data);
         auto holder = std::make_unique<UDFState>(UDFState{ctx->init_callable()});
         v2_set_owned(&duckdb_v2_scalar_function_init_set_init_data, info, std::move(holder), e);
     });
@@ -208,20 +208,20 @@ void udf_init_trampoline(duckdb_v2_scalar_function_init_info_handle info,
 // Arrays built over the buffer with `owner` reach Python without a copy.
 char* owned_buffer(size_t bytes, nb::object& owner) {
     char* buf = new char[bytes ? bytes : 1];
-    owner = nb::capsule(buf, [](void* p) noexcept { delete[] (char*)p; });
+    owner = nb::capsule(buf, [](void* p) noexcept { delete[] static_cast<char*>(p); });
     return buf;
 }
 
 // 1 marks a valid row, 0 a NULL.
 nb::object build_input_mask(const uint64_t* validity, idx_t n) {
     nb::object owner;
-    uint8_t* mask = (uint8_t*)owned_buffer(n, owner);
+    uint8_t* mask = reinterpret_cast<uint8_t*>(owned_buffer(n, owner));
     if (!validity) {
         std::memset(mask, 1, n);
     } else {
         for (idx_t i = 0; i < n; ++i) mask[i] = row_is_valid(validity, i) ? 1 : 0;
     }
-    size_t shape[1] = {(size_t)n};
+    size_t shape[1] = {static_cast<size_t>(n)};
     return nb::cast(
         nb::ndarray<nb::numpy, nb::ro>(mask, 1, shape, owner, nullptr, nb::dtype<uint8_t>()));
 }
@@ -257,7 +257,7 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         V2Error e;
         void* user_data = nullptr;
         e.check(duckdb_v2_scalar_function_exec_get_user_data(info, &user_data, e.out()));
-        auto* ctx = (UDFContext*)user_data;
+        auto* ctx = static_cast<UDFContext*>(user_data);
         idx_t n = 0;
         e.check(duckdb_v2_scalar_function_exec_get_row_count(info, &n, e.out()));
         idx_t n_params = ctx->param_types.size();
@@ -281,8 +281,8 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         // The callable then never sees the arbitrary values DuckDB leaves in NULL slots.
         std::vector<idx_t> keep;
         bool compact = !ctx->special_handling && collect_valid_rows(args, n, keep);
-        idx_t m = compact ? (idx_t)keep.size() : n;
-        size_t shape[1] = {(size_t)m};
+        idx_t m = compact ? static_cast<idx_t>(keep.size()) : n;
+        size_t shape[1] = {static_cast<size_t>(m)};
 
         if (compact) {
             size_t k = 0;
@@ -300,26 +300,27 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         // Without an owner, nanobind would copy the chunk's vector.
         // Gathered valid rows go into an owned buffer instead, copied once.
         auto build_values = [&](idx_t i) {
-            void* data = (void*)args[i].data;
+            void* data = const_cast<void*>(args[i].data);
             const TypeSpec* t = ctx->varargs_type ? ctx->varargs_type : ctx->param_types[i];
             nb::object owner;
             if (compact) {
                 char* buf = owned_buffer(m * t->size, owner);
                 for (idx_t j = 0; j < m; ++j) {
-                    std::memcpy(buf + j * t->size, (char*)data + keep[j] * t->size, t->size);
+                    std::memcpy(buf + j * t->size, static_cast<char*>(data) + keep[j] * t->size,
+                                t->size);
                 }
                 data = buf;
             }
             nb::object values = nb::cast(
                 nb::ndarray<nb::numpy, nb::ro>(data, 1, shape, owner, nullptr, t->dtype()));
             if (!ctx->special_handling) return values;
-            return (nb::object)nb::make_tuple(values, build_input_mask(args[i].validity, n));
+            return nb::object(nb::make_tuple(values, build_input_mask(args[i].validity, n)));
         };
 
         // Borrowed, since the holder owns it until thread teardown.
         void* init_data = nullptr;
         e.check(duckdb_v2_scalar_function_exec_get_init_data(info, &init_data, e.out()));
-        auto* state_holder = (UDFState*)init_data;
+        auto* state_holder = static_cast<UDFState*>(init_data);
         nb::handle state = state_holder ? nb::handle(state_holder->obj) : nb::handle();
 
         nb::object result;
@@ -364,11 +365,12 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         }
         void* out_ptr = nullptr;
         e.check(duckdb_v2_vector_get_data_mutable(output, &out_ptr, e.out()));
-        char* out_data = (char*)out_ptr;
+        char* out_data = static_cast<char*>(out_ptr);
         size_t width = ctx->return_type->size;
         if (compact) {
             for (idx_t j = 0; j < m; ++j) {
-                std::memcpy(out_data + keep[j] * width, (const char*)arr.data() + j * width, width);
+                std::memcpy(out_data + keep[j] * width,
+                            static_cast<const char*>(arr.data()) + j * width, width);
             }
         } else {
             std::memcpy(out_data, arr.data(), n * width);
@@ -381,11 +383,11 @@ void udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
             }
             nb::dlpack::dtype mdt = mask.dtype();
             // uint8 and bool are both 8-bit unsigned in DLPack (code=1, bits=8).
-            if (mdt.bits != 8 || (mdt.code != (uint8_t)nb::dlpack::dtype_code::UInt &&
-                                  mdt.code != (uint8_t)nb::dlpack::dtype_code::Bool)) {
+            if (mdt.bits != 8 || (mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
+                                  mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))) {
                 throw DuckyError("ducky: UDF mask must be uint8 or bool");
             }
-            const uint8_t* valid = (const uint8_t*)mask.data();
+            const uint8_t* valid = static_cast<const uint8_t*>(mask.data());
             for (idx_t j = 0; j < m; ++j) {
                 if (!valid[j]) set_row_null(output, out_validity, compact ? keep[j] : j);
             }
@@ -438,7 +440,7 @@ void arrow_udf_init(duckdb_v2_scalar_function_init_info_handle info,
         V2Error e;
         void* user_data = nullptr;
         e.check(duckdb_v2_scalar_function_init_get_user_data(info, &user_data, e.out()));
-        auto* ctx = (ArrowUDFContext*)user_data;
+        auto* ctx = static_cast<ArrowUDFContext*>(user_data);
         auto local = std::make_unique<ArrowUDFLocal>();
         e.check(duckdb_v2_arrow_exporter_create(
                     context, ctx->param_types.data(), ctx->param_name_ptrs.data(),
@@ -479,7 +481,7 @@ void ensure_out_schema(ArrowUDFLocal* local, ArrowUDFContext* ctx,
     ArrowSchema target{};
     e.check(duckdb_v2_arrow_exporter_get_schema(exporter.get(), &target, e.out()), failed);
     SchemaRelease guard{&target};
-    nb::object schema = pyarrow_api().schema_import((uintptr_t)(&target));
+    nb::object schema = pyarrow_api().schema_import(reinterpret_cast<uintptr_t>(&target));
     target.release = nullptr;  // pyarrow took ownership
     local->out_schema = schema;
     local->out_type = schema.attr("field")(0).attr("type");
@@ -492,10 +494,10 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         V2Error e;
         void* user_data = nullptr;
         e.check(duckdb_v2_scalar_function_exec_get_user_data(info, &user_data, e.out()));
-        auto* ctx = (ArrowUDFContext*)user_data;
+        auto* ctx = static_cast<ArrowUDFContext*>(user_data);
         void* init_data = nullptr;
         e.check(duckdb_v2_scalar_function_exec_get_init_data(info, &init_data, e.out()));
-        auto* local = (ArrowUDFLocal*)init_data;
+        auto* local = static_cast<ArrowUDFLocal*>(init_data);
         idx_t n = 0;
         e.check(duckdb_v2_scalar_function_exec_get_row_count(info, &n, e.out()));
         idx_t n_cols = ctx->param_types.size();
@@ -525,7 +527,8 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
 
         // pyarrow takes ownership and clears the release callbacks on success.
         const PyArrowAPI& pa = pyarrow_api();
-        nb::object rb = pa.import_from_c((uintptr_t)(&in.array), (uintptr_t)(&in.schema));
+        nb::object rb = pa.import_from_c(reinterpret_cast<uintptr_t>(&in.array),
+                                         reinterpret_cast<uintptr_t>(&in.schema));
 
         nb::object result;
         if (ctx->record_batch) {
@@ -556,8 +559,9 @@ void arrow_udf_trampoline(duckdb_v2_scalar_function_exec_info_handle info,
         nb::object out_rb = pa.from_arrays(out_arrays, "schema"_a = local->out_schema);
 
         ArrowPair out;
-        out_rb.attr("_export_to_c")((uintptr_t)(&out.array), (uintptr_t)(&out.schema));
-        idx_t n_rows = (idx_t)out.array.length;
+        out_rb.attr("_export_to_c")(reinterpret_cast<uintptr_t>(&out.array),
+                                    reinterpret_cast<uintptr_t>(&out.schema));
+        idx_t n_rows = static_cast<idx_t>(out.array.length);
         if (n_rows != n) {
             throw DuckyError("ducky: arrow UDF returned " + std::to_string(n_rows) +
                              " rows; expected " + std::to_string(n));
@@ -649,7 +653,7 @@ bool array_layout(duckdb_logical_type logical, ArrayLayout& out) {
     duckdb_logical_type current = logical;
     bool owned = false;  // `logical` belongs to the caller
     while (duckdb_get_type_id(current) == DUCKDB_TYPE_ARRAY) {
-        size_t size = (size_t)duckdb_array_type_array_size(current);
+        size_t size = static_cast<size_t>(duckdb_array_type_array_size(current));
         out.dims.push_back(size);
         out.values_per_row *= size;
         duckdb_logical_type child = duckdb_array_type_child_type(current);
@@ -871,7 +875,7 @@ void batch_bind(duckdb_v2_function_bind_info_handle info,
         void* user_data = nullptr;
         e.check(duckdb_v2_function_bind_get_user_data(info, &user_data, e.out()));
         const std::shared_ptr<BatchFunctionContext>& ctx =
-            *(std::shared_ptr<BatchFunctionContext>*)user_data;
+            *static_cast<std::shared_ptr<BatchFunctionContext>*>(user_data);
         for (size_t i = 0; i < ctx->col_names.size(); ++i) {
             e.check(duckdb_v2_table_function_bind_add_result_column(
                 result, ctx->col_names[i].data(), ctx->col_names[i].size(), ctx->col_types[i],
@@ -907,7 +911,7 @@ void batch_init_local(duckdb_v2_operator_init_local_info_handle info,
         V2Error e;
         void* bind_data = nullptr;
         e.check(duckdb_v2_operator_init_local_get_bind_data(info, &bind_data, e.out()));
-        auto* bind = (BatchFunctionBind*)bind_data;
+        auto* bind = static_cast<BatchFunctionBind*>(bind_data);
         BatchFunctionContext* ctx = bind->ctx.get();
         auto local = std::make_unique<BatchFunctionLocal>();
         e.check(duckdb_v2_arrow_exporter_create(context, bind->types.data(), bind->name_ptrs.data(),
@@ -947,7 +951,7 @@ void batch_ensure_out_schema(BatchFunctionLocal* local, BatchFunctionContext* ct
     ArrowSchema target{};
     e.check(duckdb_v2_arrow_exporter_get_schema(columns.get(), &target, e.out()), failed);
     SchemaRelease guard{&target};
-    local->out_schema = pyarrow_api().schema_import((uintptr_t)(&target));
+    local->out_schema = pyarrow_api().schema_import(reinterpret_cast<uintptr_t>(&target));
     target.release = nullptr;  // pyarrow took ownership
 }
 
@@ -1011,8 +1015,8 @@ void batch_execute(duckdb_v2_operator_execute_info_handle info, duckdb_v2_contex
         void* local_state = nullptr;
         e.check(duckdb_v2_operator_execute_get_bind_data(info, &bind_data, e.out()));
         e.check(duckdb_v2_operator_execute_get_local_state(info, &local_state, e.out()));
-        BatchFunctionContext* ctx = ((BatchFunctionBind*)bind_data)->ctx.get();
-        auto* local = (BatchFunctionLocal*)local_state;
+        BatchFunctionContext* ctx = (static_cast<BatchFunctionBind*>(bind_data))->ctx.get();
+        auto* local = static_cast<BatchFunctionLocal*>(local_state);
         idx_t n_cols = ctx->col_types.size();
         // The rest of the last result goes out before the callable sees this chunk again.
         if (local->next) return batch_emit(info, local, n_cols);
@@ -1033,15 +1037,16 @@ void batch_execute(duckdb_v2_operator_execute_info_handle info, duckdb_v2_contex
         {
             nb::gil_scoped_acquire gil;
             // pyarrow takes ownership and clears the release callbacks on success.
-            nb::object rb =
-                pyarrow_api().import_from_c((uintptr_t)(&in.array), (uintptr_t)(&in.schema));
+            nb::object rb = pyarrow_api().import_from_c(reinterpret_cast<uintptr_t>(&in.array),
+                                                        reinterpret_cast<uintptr_t>(&in.schema));
             nb::object result = ctx->callable(rb);
             if (result.is_none()) return;  // no rows for this chunk
             batch_ensure_out_schema(local, ctx, context);
             const std::string failed_out = "ducky: failed to convert a batch function's result: ";
             for (nb::handle batch : batch_result_batches(std::move(result), local->out_schema)) {
                 ArrowPair out;
-                batch.attr("_export_to_c")((uintptr_t)(&out.array), (uintptr_t)(&out.schema));
+                batch.attr("_export_to_c")(reinterpret_cast<uintptr_t>(&out.array),
+                                           reinterpret_cast<uintptr_t>(&out.schema));
                 // Consumed: full vectors of the batch are imported zero-copy.
                 // Flushed, so the rows short of a vector end this result instead of waiting.
                 e.check(duckdb_v2_arrow_importer_append(local->out.get(), &out.array,
