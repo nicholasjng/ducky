@@ -68,6 +68,20 @@ void report(duckdb_v2_error_info_handle* err, Body&& body) {
     });
 }
 
+// As report(), with `prefix` before what a Python callable raised.
+template <typename Body>
+void report_udf_error(duckdb_v2_error_info_handle* err, const char* prefix, Body&& body) {
+    report(err, [&] {
+        try {
+            body();
+        } catch (nb::python_error& e) {
+            throw DuckyError(prefix + std::string(e.what()));
+        } catch (const std::exception& e) {
+            throw DuckyError(prefix + std::string(e.what()));
+        }
+    });
+}
+
 // Owns a v2 handle, which `Destroy` frees.
 template <typename T, DUCKDB_V2_ERROR (*Destroy)(T*)>
 class V2Handle {
@@ -253,4 +267,17 @@ inline std::string v2_type_name(duckdb_v2_logical_type_handle type) {
         return "unknown";
     }
     return std::string(name, length);
+}
+
+inline bool row_is_valid(const uint64_t* validity, idx_t row) {
+    return !validity || ((validity[row / 64] >> (row % 64)) & 1);
+}
+
+// Takes the validity mask on first use, since most outputs have no NULLs.
+inline void set_row_null(duckdb_v2_vector_handle vector, uint64_t*& validity, idx_t row) {
+    if (!validity) {
+        V2Error e;
+        e.check(duckdb_v2_vector_flat_get_validity_mutable(vector, &validity, e.out()));
+    }
+    validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
 }

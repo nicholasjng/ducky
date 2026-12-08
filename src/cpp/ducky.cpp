@@ -10,6 +10,7 @@
 
 #include "aggregate.hpp"
 #include "appender.hpp"
+#include "batch.hpp"
 #include "chunk.hpp"
 #include "connection.hpp"
 #include "duckdb.h"

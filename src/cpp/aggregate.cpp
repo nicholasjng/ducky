@@ -11,11 +11,17 @@
 
 #include "connection.hpp"
 #include "ducky.hpp"
-#include "function.hpp"
+#include "types.hpp"
 
 namespace nb = nanobind;
 
 namespace {
+
+struct AggregateUDFContext {
+    Kept cls;  // owned by the database's state, until this context goes
+    std::vector<const TypeSpec*> param_types;
+    const TypeSpec* return_type;
+};
 
 // Each state slot holds a strong reference to the class instance, or nullptr before any rows.
 // Instances are created on the state's first update, merge or finalize.
@@ -65,10 +71,6 @@ void agg_destroy(duckdb_v2_aggregate_function_destroy_info_handle info,
         Py_XDECREF(slot(states[i]));
         slot(states[i]) = nullptr;
     }
-}
-
-bool row_is_valid(const uint64_t* validity, idx_t row) {
-    return !validity || ((validity[row / 64] >> (row % 64)) & 1);
 }
 
 template <typename Info, typename Getter>
@@ -229,11 +231,7 @@ void agg_finalize(duckdb_v2_aggregate_function_finalize_info_handle info,
             nb::object val = instance(ctx, source[i]).attr("finalize")();
 
             if (val.is_none()) {
-                if (!validity) {
-                    e.check(duckdb_v2_vector_flat_get_validity_mutable(result, &validity, e.out()));
-                }
-                idx_t row = offset + i;
-                validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
+                set_row_null(result, validity, offset + i);
                 continue;
             }
 

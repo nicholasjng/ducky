@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "connection.hpp"
 #include "ducky.hpp"
@@ -14,6 +16,23 @@
 namespace nb = nanobind;
 
 namespace {
+
+struct TableUDFContext {
+    Kept factory;  // owned by the database's state, until this context goes
+    std::vector<std::string> col_names;
+    V2LogicalTypes col_types;
+    std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> col_type_ids;
+};
+
+struct TableUDFBindData {
+    nb::handle factory;  // borrowed from TableUDFContext
+    nb::list python_args;
+};
+
+struct TableUDFInitData {
+    nb::object generator;
+    bool exhausted = false;
+};
 
 // `factory` renders types without a Python counterpart as text.
 nb::object value_to_python(duckdb_v2_factory_handle factory, duckdb_v2_value_handle val) {
@@ -158,11 +177,7 @@ void write_bytes(OutColumn& col, idx_t row, const char* bytes, size_t size) {
 
 void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
     if (val.is_none()) {
-        if (!col.validity) {
-            V2Error e;
-            e.check(duckdb_v2_vector_flat_get_validity_mutable(col.vector, &col.validity, e.out()));
-        }
-        col.validity[row / 64] &= ~(static_cast<uint64_t>(1) << (row % 64));
+        set_row_null(col.vector, col.validity, row);
         return;
     }
 
