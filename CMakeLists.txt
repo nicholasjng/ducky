@@ -112,6 +112,10 @@ nanobind_add_module(
   src/cpp/ducky.cpp
   src/cpp/appender.cpp
   src/cpp/connection.cpp
+  src/cpp/parameters.cpp
+  src/cpp/pending.cpp
+  src/cpp/prepared.cpp
+  src/cpp/profile.cpp
   src/cpp/chunk.cpp
   src/cpp/function.cpp
   src/cpp/batch.cpp
