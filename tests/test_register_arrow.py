@@ -261,3 +261,19 @@ def test_a_stated_schema_of_other_types_is_refused(con):
 def test_a_source_that_fails_to_state_its_schema_is_planned_from_its_stream(con):
     con.register_arrow("t", _RestatedSource(pa.table({"a": [1, 2]}), None))
     assert con.sql("SELECT sum(a) FROM t").fetchall() == [(3,)]
+
+
+def test_a_scan_that_reads_no_column_counts_the_batches(con):
+    schema = pa.schema([("s", pa.string()), ("x", pa.int64())])
+    batches = [
+        pa.record_batch([[str(i) for i in range(n)], list(range(n))], schema=schema)
+        for n in (5000, 0, 1, 3000)
+    ]
+    con.register_arrow("t", pa.Table.from_batches(batches))
+    assert con.sql("SELECT count(*) FROM t").fetchitem() == 8001
+    assert con.sql("SELECT count(*) FROM (SELECT 1 FROM t LIMIT 4100)").fetchitem() == 4100
+    assert con.sql("SELECT count(*), count(s), sum(x) FROM t").fetchall() == [
+        (8001, 8001, sum(range(5000)) + sum(range(3000)))
+    ]
+    con.register_arrow("empty", pa.table({"x": pa.array([], pa.int64())}))
+    assert con.sql("SELECT count(*) FROM empty").fetchitem() == 0
