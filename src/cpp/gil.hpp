@@ -33,16 +33,17 @@ const T& cached_singleton(std::atomic<T*>& cached, nb::ft_mutex& mu, Init&& init
     return *built;
 }
 
+// Releases the GIL for its scope, if the thread holds it.
 // For blocking DuckDB calls reachable with or without the GIL (Arrow stream callbacks, say).
 // DuckDB workers running Python callbacks need the GIL while the caller waits.
-class release_gil_if_held {
+class ScopedGilRelease {
    public:
-    release_gil_if_held() : state_(PyGILState_Check() ? PyEval_SaveThread() : nullptr) {}
-    ~release_gil_if_held() {
+    ScopedGilRelease() : state_(PyGILState_Check() ? PyEval_SaveThread() : nullptr) {}
+    ~ScopedGilRelease() {
         if (state_) PyEval_RestoreThread(state_);
     }
-    release_gil_if_held(const release_gil_if_held&) = delete;
-    release_gil_if_held& operator=(const release_gil_if_held&) = delete;
+    ScopedGilRelease(const ScopedGilRelease&) = delete;
+    ScopedGilRelease& operator=(const ScopedGilRelease&) = delete;
 
    private:
     PyThreadState* state_;
@@ -53,7 +54,7 @@ class release_gil_if_held {
 inline std::unique_lock<std::mutex> lock_releasing_gil(std::mutex& mu) {
     std::unique_lock<std::mutex> lock(mu, std::try_to_lock);
     if (!lock.owns_lock()) {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         lock.lock();
     }
     return lock;

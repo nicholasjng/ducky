@@ -21,7 +21,7 @@ PendingResult::~PendingResult() {
     // Cancel an abandoned coroutine.
     // Ending the query waits for workers, which may need the GIL for Python callbacks.
     if (execution_ && !execution_->settled()) {
-        release_gil_if_held release;
+        ScopedGilRelease release;
         cancel_locked();
     }
 }

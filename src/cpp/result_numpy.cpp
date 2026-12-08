@@ -33,7 +33,6 @@ NumpyColumnPlan plan_column(duckdb_type tid, duckdb_logical_type logical, const 
         return NumpyColumnPlan{spec->size, spec->dtype(), nb::object(), tid, {}};
     }
     const StructDtypes& sd = struct_dtypes();
-    ArrayLayout array;
     switch (tid) {
         case DUCKDB_TYPE_HUGEINT:
             return NumpyColumnPlan{
@@ -58,10 +57,10 @@ NumpyColumnPlan plan_column(duckdb_type tid, duckdb_logical_type logical, const 
             return NumpyColumnPlan{spec->size, spec->dtype(), nb::object(), tid, {}};
         }
         case DUCKDB_TYPE_ARRAY:
-            if (array_layout(logical, array)) {
-                const TypeSpec* leaf = array.leaf;
-                return NumpyColumnPlan{leaf->size * array.values_per_row, leaf->dtype(),
-                                       nb::object(), leaf->type, std::move(array)};
+            if (std::optional<ArrayLayout> array = array_layout(logical)) {
+                const TypeSpec* leaf = array->leaf;
+                return NumpyColumnPlan{leaf->size * array->values_per_row, leaf->dtype(),
+                                       nb::object(), leaf->type, std::move(*array)};
             }
             throw DuckyError(std::string("ducky: to_numpy: column '") + name +
                              "' is an ARRAY of a type with no flat ndarray representation; "

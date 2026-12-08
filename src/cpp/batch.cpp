@@ -288,10 +288,10 @@ void create_batch_function(Connection& con, const std::string& name, nb::callabl
     {
         // Registration takes the client context lock.
         // Another thread's query may hold it while its Python callback waits for the GIL.
-        release_gil_if_held release;
+        ScopedGilRelease release;
         code =
             duckdb_v2_connection_register_table_function(handle->connection_v2, f.get(), err.out());
     }
     check(code);
-    handle->state->plan_generation++;
+    handle->state->invalidate_plans();
 }

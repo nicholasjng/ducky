@@ -505,7 +505,7 @@ class ScalarFunctionHandle {
     void register_on(duckdb_v2_connection_handle connection) {
         DUCKDB_V2_ERROR code;
         {
-            release_gil_if_held release;
+            ScopedGilRelease release;
             code = duckdb_v2_connection_register_scalar_function(connection, f_.get(), err_.out());
         }
         err_.check(code, failed_);
@@ -609,7 +609,7 @@ void create_scalar_function(Connection& con, const std::string& name, nb::callab
     }
     f.set_user_data(std::move(ctx));
     f.register_on(handle->connection_v2);
-    handle->state->plan_generation++;
+    handle->state->invalidate_plans();
 }
 
 void create_arrow_scalar_function(Connection& con, const std::string& name, nb::callable fn,
@@ -666,5 +666,5 @@ void create_arrow_scalar_function(Connection& con, const std::string& name, nb::
     check(duckdb_v2_scalar_function_set_exec_callback(f.get(), &arrow_udf_trampoline, err.out()));
     f.set_user_data(std::move(ctx));
     f.register_on(handle->connection_v2);
-    handle->state->plan_generation++;
+    handle->state->invalidate_plans();
 }

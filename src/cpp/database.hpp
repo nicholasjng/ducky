@@ -7,14 +7,13 @@
 #include <utility>
 #include <vector>
 
+#include "arrow_scan.hpp"
 #include "duckdb.h"
 #include "ducky.hpp"
 #include "gil.hpp"
 #include "v2.hpp"
 
-struct ArrowRegistry;
-
-struct DatabaseState;
+class DatabaseState;
 
 // A Python object the database's state owns for one registered function.
 // The function's context holds it, so the object goes when DuckDB destroys the function:
@@ -59,8 +58,9 @@ class Kept {
 // and replacement scans on it, so what those borrow cannot belong to one connection.
 // It lives in the instance's object cache, where a later connect() finds it.
 // Destroying it needs the GIL.
-struct DatabaseState : std::enable_shared_from_this<DatabaseState> {
-    DatabaseState() = default;
+class DatabaseState : public std::enable_shared_from_this<DatabaseState> {
+   public:
+    DatabaseState() : arrow_registry_(std::make_shared<ArrowRegistry>()) {}
     DatabaseState(const DatabaseState&) = delete;
     DatabaseState& operator=(const DatabaseState&) = delete;
 
@@ -88,22 +88,38 @@ struct DatabaseState : std::enable_shared_from_this<DatabaseState> {
     // For gc_traverse only, since GC holds the GIL or stops all threads.
     const std::vector<nb::object>& py_refs() const { return py_refs_; }
 
-    // Bumped by every registration of a function or an Arrow source.
+    // Every registration of a function or an Arrow source invalidates the plans made before it.
     // A plan binds a function's callbacks and a source's schema, and DuckDB keeps a plan whose
     // function was replaced. Older statements therefore prepare again (see PreparedStatement).
-    std::atomic<uint64_t> plan_generation{0};
-    // The Arrow sources every connection's replacement scan resolves names in. Never null.
-    std::shared_ptr<ArrowRegistry> arrow_registry;
-    // The table function that scans them is installed by the database's first connection.
-    // Take arrow_install_mu with the GIL released, since installing releases it.
-    std::mutex arrow_install_mu;
-    bool arrow_function_installed = false;
-    // Connections not yet closed. The last to close drops the Arrow sources.
-    std::atomic<int64_t> open_connections{0};
+    void invalidate_plans() { plan_generation_++; }
+    uint64_t plan_generation() const { return plan_generation_.load(); }
+
+    // The Arrow sources every connection's replacement scan resolves names in.
+    const std::shared_ptr<ArrowRegistry>& arrow_registry() const { return arrow_registry_; }
+
+    // Installs the table function that scans the sources, through the database's first
+    // connection. It is catalogued in that connection's transaction, so `connection` must have
+    // none open, whose rollback would take the function away again.
+    void ensure_arrow_scan_function(duckdb_v2_connection_handle connection) {
+        // Waits with the GIL released, since installing releases it.
+        auto lock = lock_releasing_gil(arrow_install_mu_);
+        if (arrow_function_installed_) return;
+        install_arrow_scan_function(connection, arrow_registry_);
+        arrow_function_installed_ = true;
+    }
+
+    void connection_opened() { open_connections_++; }
+    // True for the database's last open connection, which drops the Arrow sources.
+    bool connection_closed() { return --open_connections_ == 0; }
 
    private:
     nb::ft_mutex py_refs_mu_;
     std::vector<nb::object> py_refs_;
+    std::atomic<uint64_t> plan_generation_{0};
+    std::shared_ptr<ArrowRegistry> arrow_registry_;  // never null
+    std::mutex arrow_install_mu_;
+    bool arrow_function_installed_ = false;
+    std::atomic<int64_t> open_connections_{0};
 };
 
 // Without an interpreter the reference cannot be dropped, and the state leaks it.
@@ -114,20 +130,11 @@ inline void Kept::drop() {
     if (std::shared_ptr<DatabaseState> state = state_.lock()) state->drop(ptr);
 }
 
-// A handle to an instance, shared by a connection and its cursors.
-// v2 creates a connection from an instance handle and gives none back from a connection.
-struct InstanceHandle {
-    duckdb_v2_instance_handle handle = nullptr;
-    InstanceHandle() = default;
-    InstanceHandle(const InstanceHandle&) = delete;
-    InstanceHandle& operator=(const InstanceHandle&) = delete;
-    // Requires no GIL: closing the database destroys functions, whose destructors take it.
-    ~InstanceHandle() { duckdb_v2_instance_destroy(&handle); }
-};
-
+// `instance` is shared by a connection and its cursors: v2 creates a connection from an
+// instance handle and gives none back from a connection.
 // `connection` bridges the v2 connection to v1 for the functions v2 lacks.
 struct DuckDBHandle {
-    std::shared_ptr<InstanceHandle> instance;
+    std::shared_ptr<V2Instance> instance;
     duckdb_v2_connection_handle connection_v2 = nullptr;
     duckdb_connection connection = nullptr;  // borrowed from connection_v2
     // Shared with the object cache entry and the database's other connections.
@@ -144,7 +151,7 @@ struct DuckDBHandle {
         {
             // Disconnecting waits for the connection's client context, and closing the database
             // destroys registered functions, whose destructors take the GIL.
-            release_gil_if_held release;
+            ScopedGilRelease release;
             connection = nullptr;
             duckdb_v2_connection_destroy(&connection_v2);
             instance.reset();
