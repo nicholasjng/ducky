@@ -1086,3 +1086,23 @@ def test_to_numpy_folds_routes_rows_and_stacks_groups(con):
         con.sql(query).to_numpy_folds("_bucket", [0, 10], {"X": ["x", "i"]})
     empty = con.sql("SELECT 0::BIGINT AS _bucket, 1.5::FLOAT AS x WHERE false")
     assert empty.to_numpy_folds("_bucket", [0, 1], {"X": ["x"]})[0]["X"].shape == (0, 1)
+
+
+def test_a_list_parameter_keeps_its_element_type(con):
+    # Elements of one plain type state it; mixed ones are still combined by DuckDB.
+    cases = [
+        ([1, 2, 3], "BIGINT[]"),
+        (["a", "b"], "VARCHAR[]"),
+        ([1.5, 2.5], "DOUBLE[]"),
+        ([True, False], "BOOLEAN[]"),
+        ([1, 2.5, None], "DOUBLE[]"),
+        ([[1], [2, 3]], "BIGINT[][]"),
+        ([], '"NULL"[]'),
+    ]
+    for value, expected in cases:
+        assert con.execute("SELECT typeof(?)", [value]).fetchitem() == expected
+    assert con.execute("SELECT ?", [[1, 2, 3]]).fetchitem() == [1, 2, 3]
+    assert con.execute("SELECT ?", [[1, None, 2.5]]).fetchitem() == [1.0, None, 2.5]
+    assert con.execute("SELECT list_sum(?)", [list(range(50_000))]).fetchitem() == sum(
+        range(50_000)
+    )

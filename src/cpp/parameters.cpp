@@ -135,6 +135,61 @@ duckdb_v2_logical_type_handle sqlnull_type(duckdb_v2_factory_handle factory) {
     return expected;
 }
 
+// Whether a type of this id is the same type wherever it occurs, having no parameters.
+bool is_plain_type(DUCKDB_V2_LOGICAL_TYPE_ID id) {
+    switch (id) {
+        case DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_TINYINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_SMALLINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_UTINYINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_USMALLINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_UINTEGER:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_UBIGINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_HUGEINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_UHUGEINT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_FLOAT:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_DOUBLE:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_BLOB:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_DATE:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_TIME:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_INTERVAL:
+        case DUCKDB_V2_LOGICAL_TYPE_ID_UUID:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The type all of `values` have, if they share a plain one. Empty otherwise.
+// Stating a list's element type saves DuckDB from combining the types of all its elements, which
+// costs more for each element than creating its value.
+V2LogicalType shared_plain_type(const V2Values& values) {
+    V2LogicalType shared;
+    DUCKDB_V2_LOGICAL_TYPE_ID shared_id = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+    for (size_t i = 0; i < values.size(); ++i) {
+        V2LogicalType type;
+        DUCKDB_V2_LOGICAL_TYPE_ID id = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+        if (duckdb_v2_value_get_logical_type(values[i], type.out(), nullptr) !=
+                DUCKDB_V2_ERROR_NONE ||
+            duckdb_v2_logical_type_get_id(type.get(), &id, nullptr) != DUCKDB_V2_ERROR_NONE) {
+            return V2LogicalType();
+        }
+        if (i == 0) {
+            if (!is_plain_type(id)) return V2LogicalType();
+            shared = std::move(type);
+            shared_id = id;
+        } else if (id != shared_id) {
+            return V2LogicalType();
+        }
+    }
+    return shared;
+}
+
 // One value being created: the handle the C API fills and the error it reports.
 class Binding {
    public:
@@ -147,7 +202,10 @@ class Binding {
     V2Value made(DUCKDB_V2_ERROR code) {
         V2Value value(out_);
         out_ = nullptr;
-        err_.check(code, "ducky: failed to bind parameter " + std::to_string(idx_) + ": ");
+        // The message is built only for a failure, since this runs for every value bound.
+        if (code != DUCKDB_V2_ERROR_NONE) {
+            err_.check(code, "ducky: failed to bind parameter " + std::to_string(idx_) + ": ");
+        }
         return value;
     }
 
@@ -335,7 +393,8 @@ V2Value V2Parameters::convert_list(nb::handle value, idx_t idx) {
         children.push_back(convert(item, idx, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID));
     }
     // An empty list has no element to take its type from.
-    duckdb_v2_logical_type_handle child_type = nullptr;
+    V2LogicalType shared = shared_plain_type(children);
+    duckdb_v2_logical_type_handle child_type = shared.get();
     if (children.empty()) child_type = sqlnull_type(factory_);  // borrowed
     return b.made(duckdb_v2_value_create_list(
         factory_, child_type, children.empty() ? nullptr : children.data(),
