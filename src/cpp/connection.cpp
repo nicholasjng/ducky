@@ -83,6 +83,75 @@ struct CollectedArrow {
     }
 };
 
+// An Arrow result read as it runs: each batch is assembled by the engine when it is asked for.
+// The result holds its connection until it ends, fails or is released.
+struct StreamedArrow {
+    std::shared_ptr<DuckDBHandle> handle;
+    V2ArrowResult result;
+    // The reader may be shared between threads, and a fetch runs with the GIL released.
+    std::mutex mu;
+    // Sticky, as is the end: a result that ended is gone.
+    std::string error;
+
+    // Frees the connection for the next query.
+    // Workers the query still has may need the GIL to wind down, so it is released.
+    void end(std::string message = "") {
+        error = std::move(message);
+        ScopedGilRelease release;
+        result.reset();
+    }
+
+    static StreamedArrow& of(ArrowArrayStream* stream) {
+        return *static_cast<StreamedArrow*>(stream->private_data);
+    }
+    // May run statements, for a query that expands into several.
+    static int get_schema(ArrowArrayStream* stream, ArrowSchema* out) {
+        StreamedArrow& self = of(stream);
+        ScopedGilRelease release;
+        std::lock_guard<std::mutex> lock(self.mu);
+        if (!self.result) {
+            if (self.error.empty()) self.error = "ducky: the Arrow reader was already read";
+            return EIO;
+        }
+        V2Error err;
+        if (duckdb_v2_arrow_result_get_schema(self.result.get(), out, err.out()) !=
+            DUCKDB_V2_ERROR_NONE) {
+            self.error = err.text();
+            return EIO;
+        }
+        return 0;
+    }
+    // Runs the query as far as the next batch, on this thread and DuckDB's workers.
+    static int get_next(ArrowArrayStream* stream, ArrowArray* out) {
+        StreamedArrow& self = of(stream);
+        out->release = nullptr;  // Arrow signals end-of-stream with a released array.
+        ScopedGilRelease release;
+        std::lock_guard<std::mutex> lock(self.mu);
+        if (!self.result) return self.error.empty() ? 0 : EIO;
+        V2Error err;
+        DUCKDB_V2_ERROR code =
+            duckdb_v2_arrow_result_fetch_array(self.result.get(), out, err.out());
+        if (code != DUCKDB_V2_ERROR_NONE) {
+            if (out->release) out->release(out);
+            out->release = nullptr;
+            self.end(code == DUCKDB_V2_ERROR_RUNTIME_INTERRUPT ? kInterrupted : err.text());
+            return EIO;
+        }
+        if (!out->release) self.end();
+        return 0;
+    }
+    static const char* get_last_error(ArrowArrayStream* stream) {
+        StreamedArrow& self = of(stream);
+        return self.error.empty() ? nullptr : self.error.c_str();
+    }
+    static void release(ArrowArrayStream* stream) {
+        StreamedArrow* self = &of(stream);
+        self->end();
+        delete self;
+        stream->release = nullptr;
+    }
+};
+
 // Resurfaces every 10 ms so a Python signal can interrupt the query.
 std::vector<ArrowArray> collect_arrow(duckdb_v2_connection_handle con,
                                       duckdb_v2_arrow_result_handle result) {
@@ -617,6 +686,46 @@ nb::object Connection::arrow_collected_stream(const std::string& query, nb::obje
     stream->get_last_error = &CollectedArrow::get_last_error;
     stream->release = &CollectedArrow::release;
     stream->private_data = collected.release();
+    PyObject* capsule =
+        PyCapsule_New(stream, "arrow_array_stream", arrow_stream_capsule_destructor);
+    if (!capsule) {
+        stream->release(stream);
+        free(stream);
+        throw nb::python_error();
+    }
+    return nb::steal(capsule);
+}
+
+nb::object Connection::arrow_streamed_stream(const std::string& query, nb::object parameters,
+                                             uint64_t rows_per_batch) {
+    std::shared_ptr<DuckDBHandle> handle = open_handle();
+    duckdb_v2_connection_handle con = handle->connection_v2;
+
+    auto streamed = std::make_unique<StreamedArrow>();
+    streamed->handle = handle;
+    {
+        RunningQuery running(*handle);
+        StatementLease stmt(*this, con, query);
+        V2Parameters params(connection_factory(con), parameters, &stmt.get());
+        V2Error err;
+        DUCKDB_V2_ERROR code;
+        {
+            ScopedGilRelease release;
+            code = duckdb_v2_prepared_statement_execute_arrow(
+                stmt.get().get(), params.names(), params.name_lengths(), params.values(),
+                params.count(), rows_per_batch, streamed->result.out(), err.out());
+        }
+        err.check(code);
+        stmt.retire();
+    }
+
+    auto* stream = static_cast<ArrowArrayStream*>(calloc(1, sizeof(ArrowArrayStream)));
+    if (!stream) throw std::bad_alloc();
+    stream->get_schema = &StreamedArrow::get_schema;
+    stream->get_next = &StreamedArrow::get_next;
+    stream->get_last_error = &StreamedArrow::get_last_error;
+    stream->release = &StreamedArrow::release;
+    stream->private_data = streamed.release();
     PyObject* capsule =
         PyCapsule_New(stream, "arrow_array_stream", arrow_stream_capsule_destructor);
     if (!capsule) {

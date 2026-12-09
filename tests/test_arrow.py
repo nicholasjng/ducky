@@ -207,3 +207,44 @@ def test_result_export_keeps_settings_and_outlives_close(con) -> None:
     table = reader.read_all()
     assert table.schema.field("s").type == pa.string_view()
     assert table.num_rows == 5000
+
+
+def test_arrow_reader_runs_the_query_as_it_is_read(con):
+    import pyarrow as pa
+
+    con.execute("CREATE TABLE t AS SELECT range AS a FROM range(300000)")
+    reader = con.arrow_reader("SELECT a FROM t", rows_per_batch=3000)
+    batches = list(reader)
+    assert max(b.num_rows for b in batches) == 3000
+    assert pa.Table.from_batches(batches).column("a").to_pylist() == list(range(300000))
+    # A reader that is closed or dropped before its end frees the connection.
+    reader = con.arrow_reader("SELECT * FROM range(10000000)", rows_per_batch=1000)
+    assert reader.read_next_batch().num_rows == 1000
+    with pytest.raises(ducky.Error, match="open result"):
+        con.sql("SELECT 1")
+    reader.close()
+    assert con.sql("SELECT 42").fetchitem() == 42
+    reader = con.arrow_reader("SELECT * FROM range(10000000)", rows_per_batch=1000)
+    del reader
+    assert con.sql("SELECT 43").fetchitem() == 43
+    assert con.arrow_reader("SELECT 1 AS x WHERE false").read_all().num_rows == 0
+
+
+def test_arrow_reader_reports_a_failure_and_frees_the_connection(con):
+    query = "SELECT CASE WHEN range = 500000 THEN error('boom') ELSE range END FROM range(1000000)"
+    reader = con.arrow_reader(query, rows_per_batch=1000)
+    with pytest.raises(OSError, match="boom"):
+        reader.read_all()
+    assert con.sql("SELECT 44").fetchitem() == 44
+
+
+def test_arrow_reader_runs_python_functions_and_reads_on_another_thread(con):
+    import threading
+
+    con.create_function("inc", lambda b: b + 1, ["BIGINT"], "BIGINT")
+    reader = con.arrow_reader("SELECT inc(range) AS x FROM range(300000)", rows_per_batch=4096)
+    rows = []
+    thread = threading.Thread(target=lambda: rows.append(reader.read_all().num_rows))
+    thread.start()
+    thread.join()
+    assert rows == [300000]
