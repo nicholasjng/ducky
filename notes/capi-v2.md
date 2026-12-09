@@ -295,6 +295,12 @@ an exporter created from the connection (patch 0014), which pins the
 connection's Arrow settings when the stream is created. It matches v1's speed
 and `Connection.arrow()`'s output.
 
+`Connection.arrow_reader()` runs the same Arrow result without retaining it and
+hands out its stream: DuckDB assembles each batch when the reader asks for it,
+and no Python runs per batch. 1M rows in 2048-row batches take 1.7 ms, where
+converting one chunk per batch on the reader's thread took 3.2. A batch has up
+to `rows_per_batch` rows and may be shorter where a row group ends.
+
 `Connection.progress()` reads `connection_progress_get`, the same snapshot
 v1's `query_progress` reads.
 

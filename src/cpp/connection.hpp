@@ -43,6 +43,9 @@ class Connection {
 
     nb::object arrow_collected_stream(const std::string& query, nb::object parameters,
                                       uint64_t rows_per_batch);
+    // Unlike the collected stream, the query runs as the stream is read.
+    nb::object arrow_streamed_stream(const std::string& query, nb::object parameters,
+                                     uint64_t rows_per_batch);
 
     PendingResult* make_pending(const std::string& query, nb::object parameters, bool streaming);
     // What follows a successful execution: `stmt` returns to the cache, and the sink gets a
