@@ -17,6 +17,7 @@ from _bench_fixtures import BIND_SIZES, SIZES, arrow_table, row_tuples
 
 ENGINE = os.environ.get("DUCKY_BENCH_ENGINE", "ducky")
 _SCHEMA = "CREATE TABLE t (a INT, b BIGINT, c DOUBLE)"
+_RESET = _SCHEMA.replace("CREATE TABLE", "CREATE OR REPLACE TABLE")
 
 
 class _Ducky:
@@ -57,8 +58,8 @@ class _Ducky:
         return con.execute(query).to_torch()
 
     def iter_batches(self, con: Any, query: str) -> Iterator[Any]:
-        """Chunk-sized NumPy batches."""
-        return con.execute(query).iter_batches()
+        """Chunk-sized NumPy batches of a streaming result, as duckdb-python's reader streams."""
+        return con.sql(query, streaming=True).iter_batches()
 
     def arrow_reader(self, con: Any, query: str) -> Iterator[Any]:
         return con.arrow_reader(query, rows_per_batch=2048)
@@ -151,6 +152,20 @@ def _populate(n: int) -> Any:
     return con
 
 
+def _insert_target() -> Any:
+    """A database for the insert benchmarks, which empty its table before every iteration.
+
+    DuckDB reserves address space the size of the machine's memory when a database first
+    allocates a block. A memory profiler counts that reservation as allocated, so a database
+    opened inside the loop would report it as every iteration's peak. One database serves all
+    iterations instead, and a first insert makes the reservation before the loop.
+    """
+    con = engine.connect()
+    con.execute(_SCHEMA)
+    con.execute("INSERT INTO t VALUES (0, 0, 0)")
+    return con
+
+
 @mew.parametrize(_PARAMS, ids=_IDS, tags="select", min_time=0.2)
 def bench_select_fetchall(state: mew.State, n: int) -> None:
     con = _populate(n)
@@ -209,6 +224,24 @@ def bench_execute_bound(state: mew.State) -> None:
     con = engine.connect()
     for _ in state:
         con.execute("SELECT ?::BIGINT + ?::BIGINT", (1, 2)).fetchone()
+
+
+@mew.parametrize(_BIND_PARAMS, ids=_BIND_IDS, tags="select", min_time=0.2)
+def bench_execute_bound_list(state: mew.State, n: int) -> None:
+    """Bind one LIST parameter of n integers."""
+    con = engine.connect()
+    values = list(range(n))
+    for _ in state:
+        con.execute("SELECT len(?::BIGINT[])", (values,)).fetchone()
+
+
+@mew.parametrize(_PARAMS, ids=_IDS, tags="select", min_time=0.2)
+def bench_arrow_scan_count(state: mew.State, n: int) -> None:
+    """Count the rows of a registered Arrow table, which reads no column."""
+    con = engine.connect()
+    engine.register(con, "src", arrow_table(n))
+    for _ in state:
+        con.execute("SELECT count(*) FROM src").fetchall()
 
 
 @mew.parametrize(_PARAMS, ids=_IDS, tags="select", min_time=0.2)
@@ -275,10 +308,10 @@ def bench_select_to_torch(state: mew.State, n: int) -> None:
 @mew.parametrize(_BIND_PARAMS, ids=_BIND_IDS, tags="insert", min_time=0.2)
 def bench_executemany(state: mew.State, n: int) -> None:
     rows = row_tuples(n)
+    con = _insert_target()
     for _ in state:
         with state.pause():
-            con = engine.connect()
-            con.execute(_SCHEMA)
+            con.execute(_RESET)
             insert = engine.insert_rows(con)
         insert(rows)
 
@@ -287,10 +320,10 @@ def bench_executemany(state: mew.State, n: int) -> None:
 def bench_bulk_insert_arrow(state: mew.State, n: int) -> None:
     """Bulk INSERT from an Arrow table (parallel pipeline)."""
     tbl = arrow_table(n)
+    con = _insert_target()
     for _ in state:
         with state.pause():
-            con = engine.connect()
-            con.execute(_SCHEMA)
+            con.execute(_RESET)
             insert = engine.insert_arrow(con, tbl)
         insert()
 
@@ -306,14 +339,22 @@ if ENGINE == "ducky":
             for _batch in con.execute("SELECT * FROM t").arrow_batches():
                 pass
 
+    @mew.parametrize(_PARAMS, ids=_IDS, tags="ml", min_time=0.2)
+    def bench_select_to_numpy_folds(state: mew.State, n: int) -> None:
+        """Route rows into five folds by a bucket column, stacking two columns into a matrix."""
+        con = _populate(n)
+        query = "SELECT b % 5 AS bucket, a, b, c, c * 2 AS d FROM t"
+        for _ in state:
+            con.sql(query).to_numpy_folds("bucket", [0, 1, 2, 3, 4, 5], {"X": ["c", "d"]})
+
     @mew.parametrize(_PARAMS, ids=_IDS, tags="insert", min_time=0.2)
     def bench_bulk_append_arrow(state: mew.State, n: int) -> None:
         """Append an Arrow table."""
         tbl = arrow_table(n)
+        con = _insert_target()
         for _ in state:
             with state.pause():
-                con = engine.connect()
-                con.execute(_SCHEMA)
+                con.execute(_RESET)
                 app = con.appender("t")
             app.append_arrow(tbl)
             app.close()
