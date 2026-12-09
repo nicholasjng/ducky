@@ -420,6 +420,12 @@ void bind_connection_queries(nb::class_<Connection>& cls) {
                      "dict[str, typing.Any] | None = None, rows_per_batch: int = 1000000) "
                      "-> typing.Any"),
              "Return the query as an Arrow C stream capsule.", nb::lock_self())
+        .def("_arrow_streamed_stream", &Connection::arrow_streamed_stream, "query"_a,
+             "parameters"_a = nb::none(), "rows_per_batch"_a = 1000000,
+             nb::sig("def _arrow_streamed_stream(self, query: str, parameters: list | tuple | "
+                     "dict[str, typing.Any] | None = None, rows_per_batch: int = 1000000) "
+                     "-> typing.Any"),
+             "Return an Arrow C stream capsule that runs the query as it is read.", nb::lock_self())
         .def(
             "aexecute",
             [](nb::object self, const std::string& query, nb::object parameters, bool streaming) {

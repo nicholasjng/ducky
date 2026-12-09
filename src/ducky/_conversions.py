@@ -55,14 +55,16 @@ class _CollectedArrowSource(Protocol):
     ) -> Any: ...
 
 
-class _StreamingQuerySource(Protocol):
-    """A ducky :class:`Connection` that can execute a query as a lazily-pulled Result."""
+class _StreamedArrowSource(Protocol):
+    """A ducky :class:`Connection` that can run a query as an Arrow stream."""
 
-    def _query(self, query: str, parameters: Any = ..., streaming: bool = ...) -> ArrowSource: ...
+    def _arrow_streamed_stream(
+        self, query: str, parameters: Any = ..., rows_per_batch: int = ...
+    ) -> Any: ...
 
 
 def arrow_reader(
-    con: _StreamingQuerySource,
+    con: _StreamedArrowSource,
     query: str,
     parameters: Any = None,
     rows_per_batch: int = 1_000_000,
@@ -72,37 +74,13 @@ def arrow_reader(
         raise ValueError("rows_per_batch must be positive")
     import pyarrow as pa
 
-    # _query leaves the connection's current result (what con.fetchall() reads) in place.
-    # The reader streams: a later statement on the connection closes it, and reading then raises.
-    result = con._query(query, parameters, streaming=True)
-    chunk_reader = pa.RecordBatchReader._import_from_c_capsule(result._arrow_chunk_stream())
-
-    def coalesced() -> Iterator[pyarrow.RecordBatch]:
-        pending: list[pyarrow.RecordBatch] = []
-        pending_rows = 0
-        for batch in chunk_reader:
-            pending.append(batch)
-            pending_rows += batch.num_rows
-            while pending_rows >= rows_per_batch:
-                if len(pending) == 1:
-                    head = pending[0]
-                    tail = head.slice(rows_per_batch) if head.num_rows > rows_per_batch else None
-                    yield head.slice(0, rows_per_batch) if tail is not None else head
-                else:
-                    merged = pa.Table.from_batches(pending).combine_chunks().to_batches()[0]
-                    yield merged.slice(0, rows_per_batch)
-                    tail = merged.slice(rows_per_batch)
-                    tail = tail if tail.num_rows else None
-                pending = [tail] if tail is not None else []
-                pending_rows = tail.num_rows if tail is not None else 0
-        if pending_rows:
-            yield (
-                pending[0]
-                if len(pending) == 1
-                else (pa.Table.from_batches(pending).combine_chunks().to_batches()[0])
-            )
-
-    return pa.RecordBatchReader.from_batches(chunk_reader.schema, coalesced())
+    # DuckDB assembles each batch when the reader asks for it, so no Python runs per batch.
+    # The stream leaves the connection's current result (what con.fetchall() reads) in place.
+    # It holds the connection until it is read to its end or released, and another statement
+    # on the connection raises until then.
+    return pa.RecordBatchReader._import_from_c_capsule(
+        con._arrow_streamed_stream(query, parameters, rows_per_batch)
+    )
 
 
 def arrow_query(con: _CollectedArrowSource, query: str, parameters: Any = None) -> pyarrow.Table:
