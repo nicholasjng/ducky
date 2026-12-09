@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
 
@@ -31,7 +31,7 @@ jobs:
         run: uv sync --frozen --no-install-project --group dev --group typing
 
       - name: Run linters, formatter and type checker
-        uses: j178/prek-action@v3.1.0
+        uses: j178/prek-action@v3.1.2
 
   stub:
     name: stub · nanobind
@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
 
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
