@@ -1,6 +1,6 @@
 # DuckDB C API v2
 
-*Reviewed 2026-12-08 against DuckDB `f8ed17cc`.*
+*Reviewed 2026-12-09 against DuckDB `0b977176`.*
 
 DuckDB C API v2 is a redesigned C interface in `duckdb_v2.h`. Its version is
 independent of the DuckDB engine version: a DuckDB 2.1 development build can
@@ -40,6 +40,8 @@ arrays became `const char *const *`. The header grew from 655 to 765 functions.
 Between `6cbf0a37` and `f8ed17cc` no function ducky calls changed. A cast
 function now wraps a scalar function (`cast_function_set_function`) instead of
 having an exec callback of its own, and twelve functions were added.
+`0b977176` adds virtual catalogs (`duckdb_v2_vcatalog_*`), which ducky does not
+use, and changes nothing else.
 
 Ducky statically links its pinned DuckDB revision, so it can compile against
 the unstable surface, but each pin bump may break v2 code. V1 remains supported
@@ -307,4 +309,8 @@ Next candidates:
 - Reading chunks and types through v2 vector views, which would retire the
   chunk and type bridge.
 
-Patch 0008 changes the engine and applies to both APIs.
+Patches 0008 and 0016 change the engine and apply to both APIs. Patch 0016
+skips the default cast of a value that already has the target type: a list
+value cast every element through a cast function set built for it, which was
+two thirds of the time to bind a list of 100k integers (18.4 ms, 5.7 ms with
+the patch).
