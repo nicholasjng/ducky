@@ -277,3 +277,23 @@ def test_a_scan_that_reads_no_column_counts_the_batches(con):
     ]
     con.register_arrow("empty", pa.table({"x": pa.array([], pa.int64())}))
     assert con.sql("SELECT count(*) FROM empty").fetchitem() == 0
+
+
+def test_a_parallel_scan_keeps_the_order_of_its_rows(con):
+    n = 500_000
+    table = pa.table({"i": range(n), "s": [str(i) for i in range(n)]})
+    for source in (table, pa.Table.from_batches(table.to_batches(max_chunksize=3000))):
+        con.register_arrow("t", source)
+        assert con.arrow("SELECT * FROM t").equals(table)
+        con.execute("CREATE OR REPLACE TABLE copy AS SELECT * FROM t")
+        assert con.arrow("SELECT * FROM copy").equals(table)
+        assert con.sql("SELECT i FROM t LIMIT 5 OFFSET 250000").fetchall() == [
+            (i,) for i in range(250_000, 250_005)
+        ]
+
+
+def test_a_source_that_states_its_rows_gives_the_planner_an_estimate(con):
+    con.register_arrow("t", pa.table({"x": range(5000)}))
+    assert "~5,000 rows" in con.sql("EXPLAIN SELECT * FROM t").fetchall()[0][1]
+    con.register_arrow("r", pa.table({"x": range(5000)}).to_reader())
+    assert "5,000" not in con.sql("EXPLAIN SELECT * FROM r").fetchall()[0][1]
