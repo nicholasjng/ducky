@@ -33,7 +33,7 @@ runs:
     - name: Install sccache
       # The workflow lockfile pins it (as $/.github/actions/duckdb), which zizmor
       # does not read for composite actions.
-      uses: mozilla-actions/sccache-action@v0.0.11 # zizmor: ignore[unpinned-uses]
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
     - name: Store sccache's objects in the GitHub Actions cache
       shell: bash
