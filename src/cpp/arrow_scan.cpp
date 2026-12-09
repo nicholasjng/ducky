@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "arrow_abi.h"
@@ -20,6 +21,10 @@ namespace {
 
 const char* const kScanFunction = "ducky_arrow_scan";
 // How a scan's column list names the empty virtual column: 2^63 plus its enum value.
+// The most vectors of a batch that one worker claims at a time, about a row group.
+constexpr idx_t kMaxSpanVectors = 60;
+// A batch is cut into this many spans or more, so a short one still spreads over the workers.
+constexpr idx_t kSpansPerBatch = 8;
 constexpr idx_t kEmptyColumn = (idx_t{1} << 63) + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
 
 std::string lowercase(const std::string& s) {
@@ -67,6 +72,8 @@ struct ArrowScanState {
     // The query reads no column (count(*)), so batches are counted and not converted.
     bool rows_only = false;
     idx_t uncounted_rows = 0;  // of the batch last pulled
+    // Spans handed out so far. A span's number is its position in the stream.
+    idx_t spans = 0;
     bool done = false;
 
     // Destroyed via gil_delete (the capsule is a Python object).
@@ -78,6 +85,12 @@ struct ArrowScanState {
 // Borrows the query's client context, which outlives the scan.
 struct ArrowScanLocal {
     V2ArrowImporter importer;
+    // The rows of a batch this worker converts next, a vector-size window at a time.
+    std::shared_ptr<ArrowArray> span;
+    idx_t span_offset = 0;
+    idx_t span_end = 0;
+    // The span's position in the stream, which orders its chunks downstream.
+    idx_t batch_index = 0;
 };
 
 [[noreturn]] void throw_stream_error(ArrowArrayStream* stream, const char* what) {
@@ -186,6 +199,22 @@ class SourceSchema {
     ArrowSchema* schema_ = nullptr;
 };
 
+// The rows a reusable source says it has: `num_rows` (pyarrow) or its length (data frames).
+// nullopt for a one-shot source, which is not asked, and for an object that states neither.
+// Requires the GIL.
+std::optional<idx_t> stated_row_count(ArrowRegistry* reg, const std::string& key) {
+    std::optional<ArrowSource> source = reg->find(key);
+    if (!source || source->stream.is_valid()) return std::nullopt;
+    try {
+        nb::object rows = nb::hasattr(source->object, "num_rows")
+                              ? nb::object(source->object.attr("num_rows"))
+                              : nb::object(nb::int_(nb::len(source->object)));
+        return nb::cast<idx_t>(rows);
+    } catch (const std::exception&) {
+        return std::nullopt;  // an estimate is optional
+    }
+}
+
 // Owns the original array, releasing it with every child when released itself.
 struct ProjectedArray {
     ArrowArray original;
@@ -214,12 +243,15 @@ ArrowArray project_array(ArrowArray& source, const std::vector<idx_t>& columns) 
     return view;
 }
 
-// A released array at the end.
+// Hands the worker the next rows of the stream, a span of one batch.
+// A span is one batch for an INSERT that keeps the stream's order, which merges batches of
+// about a row group cheaply and batches of a vector dearly.
+// False at the end.
 // Requires the scan state's lock, and takes the GIL only while the producer runs.
-ArrowArray next_window(ArrowScanState& s) {
+bool claim_span(ArrowScanState& s, ArrowScanLocal& local) {
     while (!s.current || s.next_offset >= static_cast<idx_t>(s.current->length)) {
         s.current.reset();
-        if (s.done) return ArrowArray{};
+        if (s.done) return false;
         ArrowArray array{};
         {
             nb::gil_scoped_acquire gil;
@@ -229,7 +261,7 @@ ArrowArray next_window(ArrowScanState& s) {
         }
         if (!array.release) {  // end of stream
             s.done = true;
-            return ArrowArray{};
+            return false;
         }
         ArrayRelease array_guard{&array};
         if (array.length == 0) continue;
@@ -237,14 +269,20 @@ ArrowArray next_window(ArrowScanState& s) {
         s.current = share_batch(view);
         s.next_offset = 0;
     }
-    idx_t count =
-        std::min(duckdb_vector_size(), static_cast<idx_t>(s.current->length) - s.next_offset);
-    ArrowArray window = window_of(s.current, s.next_offset, count);
+    idx_t length = static_cast<idx_t>(s.current->length);
+    idx_t vectors = (length + duckdb_vector_size() - 1) / duckdb_vector_size();
+    idx_t span_vectors =
+        std::clamp<idx_t>((vectors + kSpansPerBatch - 1) / kSpansPerBatch, 1, kMaxSpanVectors);
+    idx_t count = std::min(span_vectors * duckdb_vector_size(), length - s.next_offset);
+    local.span = s.current;
+    local.span_offset = s.next_offset;
+    local.span_end = s.next_offset + count;
+    local.batch_index = s.spans++;
     s.next_offset += count;
-    return window;
+    return true;
 }
 
-// The size of the next chunk of a scan that reads no column, 0 at the end.
+// The rows of the next batch of a scan that reads no column, 0 at the end.
 // Requires the scan state's lock, and takes the GIL only while the producer runs.
 idx_t next_row_count(ArrowScanState& s) {
     while (s.uncounted_rows == 0) {
@@ -263,9 +301,7 @@ idx_t next_row_count(ArrowScanState& s) {
         ArrayRelease array_guard{&array};
         s.uncounted_rows = static_cast<idx_t>(array.length);
     }
-    idx_t count = std::min(duckdb_vector_size(), s.uncounted_rows);
-    s.uncounted_rows -= count;
-    return count;
+    return std::exchange(s.uncounted_rows, 0);
 }
 
 std::string scan_key(duckdb_v2_function_bind_info_handle info) {
@@ -325,6 +361,12 @@ void arrow_scan_bind(duckdb_v2_function_bind_info_handle info,
             V2LogicalType copy;
             e.check(duckdb_v2_logical_type_copy(type, copy.out(), e.out()), failed);
             bind->types.push_back(std::move(copy));
+        }
+
+        // An estimate for the optimizer, which otherwise plans for a single row.
+        if (std::optional<idx_t> rows = stated_row_count(bind->reg, bind->key)) {
+            e.check(duckdb_v2_table_function_bind_set_cardinality(result, *rows, /*is_exact=*/false,
+                                                                  e.out()));
         }
 
         v2_set_owned(&duckdb_v2_function_bind_set_bind_data, info, std::move(bind),
@@ -446,12 +488,16 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         const std::string failed = "ducky: failed to convert an Arrow batch to a DuckDB chunk: ";
 
         if (s->rows_only) {
-            idx_t count = 0;
-            {
+            // A worker takes a whole batch's rows and reports them a vector at a time.
+            if (local->span_offset >= local->span_end) {
                 std::lock_guard<std::mutex> lock(s->mu);
-                count = next_row_count(*s);
+                local->span_offset = 0;
+                local->span_end = next_row_count(*s);
+                local->batch_index = s->spans++;
             }
+            idx_t count = std::min(duckdb_vector_size(), local->span_end - local->span_offset);
             if (count == 0) return;  // an empty output ends the scan
+            local->span_offset += count;
             // The empty column's vector carries the row count and no values.
             duckdb_v2_data_chunk_handle output = nullptr;
             duckdb_v2_vector_handle rows = nullptr;
@@ -466,12 +512,14 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
         for (;;) {
             e.check(duckdb_v2_arrow_importer_next_chunk(importer, chunk.out(), e.out()), failed);
             if (chunk) break;
-            ArrowArray window;
-            {
+            if (local->span_offset >= local->span_end) {
+                local->span.reset();
                 std::lock_guard<std::mutex> lock(s->mu);
-                window = next_window(*s);
+                if (!claim_span(*s, *local)) return;  // an empty output ends the scan
             }
-            if (!window.release) return;  // an empty output ends the scan
+            idx_t count = std::min(duckdb_vector_size(), local->span_end - local->span_offset);
+            ArrowArray window = window_of(local->span, local->span_offset, count);
+            local->span_offset += count;
             ArrayRelease window_guard{&window};
             // Consumed for a zero-copy import.
             // Flushed so that no chunk joins two windows, which would copy.
@@ -491,6 +539,20 @@ void arrow_scan_function(duckdb_v2_data_source_exec_info_handle info,
             e.check(duckdb_v2_data_chunk_get_vector(chunk.get(), c, &in, e.out()));
             e.check(duckdb_v2_vector_reference(out, in, e.out()));
         }
+    });
+}
+
+// Tells an INSERT, a COPY or a result where a worker's chunk belongs in the stream.
+// With it they keep the stream's row order while the scan runs on several threads.
+void arrow_scan_partition_data(duckdb_v2_data_source_partition_data_info_handle info,
+                               duckdb_v2_context_handle context, duckdb_v2_error_info_handle* err) {
+    report(err, [&] {
+        V2Error e;
+        void* local_state = nullptr;
+        e.check(duckdb_v2_data_source_partition_data_get_local_state(info, &local_state, e.out()));
+        auto* local = static_cast<ArrowScanLocal*>(local_state);
+        e.check(duckdb_v2_data_source_partition_data_set_batch_index(info, local->batch_index,
+                                                                     e.out()));
     });
 }
 
@@ -631,6 +693,8 @@ void install_arrow_scan_function(duckdb_v2_connection_handle connection,
     check(duckdb_v2_data_source_set_init_local_callback(source.get(), &arrow_scan_init_local,
                                                         err.out()));
     check(duckdb_v2_data_source_set_exec_callback(source.get(), &arrow_scan_function, err.out()));
+    check(duckdb_v2_data_source_set_partition_data_callback(source.get(),
+                                                            &arrow_scan_partition_data, err.out()));
     check(duckdb_v2_table_function_set_data_source(f.get(), source.get(), err.out()));
     check(duckdb_v2_table_function_set_projection_pushdown(f.get(), true, err.out()));
     // Asked for when a query reads no column, so count(*) converts none.
