@@ -35,6 +35,28 @@ table = con.sql("SELECT * FROM t").arrow()
 frame = con.sql("SELECT * FROM t").df()
 ```
 
+## Filesystems
+
+`register_filesystem` serves an [fsspec](https://filesystem-spec.readthedocs.io)
+filesystem's paths to SQL: reads, globs and `COPY ... TO` on its protocol go
+through it, for every connection to the database. DuckDB reads byte ranges on
+its own threads, and a glob's sizes and modification times spare each matched
+file a lookup of its own.
+
+```python
+import fsspec
+
+con.register_filesystem(fsspec.filesystem("gcs"))
+con.sql("SELECT count(*) FROM 'gcs://bucket/shards/*.parquet'")
+
+# Under a name of your own, as an alias of the filesystem's protocol.
+con.register_filesystem(fsspec.filesystem("memory"), protocols="scratch")
+con.execute("COPY (SELECT 42 AS x) TO 'scratch://answer.parquet'")
+```
+
+Prefer DuckDB's `httpfs` for `s3://`, `gs://` and `https://` where it supports
+your credentials: it reads without Python.
+
 ## Datasets
 
 ```python
@@ -70,7 +92,16 @@ split = ducky.split({"train": 0.8, "val": 0.2}, group="PassengerId", stratify="S
 
 ### Examples
 
-Each runs with `--backend jax` or `--backend mlx`.
+[Train a tiny language model with Ducky](notes/language-model-plan.md) walks through
+next-token prediction, TinyStories preparation and benchmarking four training data loaders.
+
+[AirPassengers](examples/air_passengers.py) forecasts next month's demand and evaluates
+a capacity decision with unequal shortage and surplus costs. Run
+`python examples/air_passengers.py` with Ducky and NumPy installed. The data is bundled.
+SQL computes lagged features before `to_numpy_folds` splits by target year, preserving
+history across split boundaries. Each forecast uses actuals through the previous month.
+
+The following examples run with `--backend jax` or `--backend mlx`.
 
 | Example | Shows |
 |---|---|
