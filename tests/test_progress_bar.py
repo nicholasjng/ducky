@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import re
 import threading
+import time
 
 import pytest
 
@@ -44,10 +45,19 @@ def test_progress_bar_renders_live_progress():
     # close() always renders 100%, so a broken poll loop would pass a final-render-only test.
     # A table scan with threads=1 reports monotonic progress, which range() doesn't.
     con = ducky.connect(threads=1)
-    con.execute("CREATE TABLE t AS SELECT i FROM range(30_000_000) t(i)")
+    con.execute("CREATE TABLE t AS SELECT i FROM range(1_000_000) t(i)")
+
+    # Paces the scan to ~0.4 s, about 40 ms per row group, so polls land between row groups
+    # however fast DuckDB scans and however long the OS stretches the poll's sleep.
+    # A plain scan took ~50 ms, which a macOS runner finished between two polls.
+    def paced(i):
+        time.sleep(0.0005)
+        return i
+
+    con.create_function("paced", paced, parameters=["BIGINT"], return_type="BIGINT")
     out = io.StringIO()
     with ducky.progress_bar(con, desc="t", out=out, use_tqdm=False, interval=0.01):
-        con.execute("SELECT count(*) FROM t WHERE i % 13 = 0").fetchitem()
+        con.execute("SELECT sum(paced(i)) FROM t").fetchitem()
     rendered = out.getvalue()
     percentages = [float(p) for p in re.findall(r"(\d+\.\d)%", rendered)]
     assert any(0.0 < p < 100.0 for p in percentages), (
