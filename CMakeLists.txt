@@ -119,6 +119,7 @@ nanobind_add_module(
   src/cpp/chunk.cpp
   src/cpp/function.cpp
   src/cpp/batch.cpp
+  src/cpp/filesystem.cpp
   src/cpp/pyarrow.cpp
   src/cpp/types.cpp
   src/cpp/aggregate.cpp

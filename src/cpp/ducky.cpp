@@ -14,6 +14,7 @@
 #include "chunk.hpp"
 #include "connection.hpp"
 #include "duckdb.h"
+#include "filesystem.hpp"
 #include "function.hpp"
 #include "gil.hpp"
 #include "pending.hpp"
@@ -635,6 +636,19 @@ void bind_connection_session(nb::class_<Connection>& cls) {
              "Drop the Arrow source registered as ``name``, on whichever connection, and release\n"
              "its object. Does nothing when no source has the name.",
              nb::lock_self())
+        .def(
+            "register_filesystem",
+            [](Connection& self, nb::object filesystem, nb::object protocols) {
+                register_filesystem(self, std::move(filesystem), std::move(protocols));
+            },
+            "filesystem"_a, "protocols"_a = nb::none(),
+            nb::sig("def register_filesystem(self, filesystem: typing.Any, "
+                    "protocols: str | collections.abc.Iterable[str] | None = None) -> None"),
+            "Read and write the paths of an fsspec filesystem from SQL: ``read_parquet``,\n"
+            "``read_csv``, ``COPY ... TO`` and globs on ``<protocol>://`` paths call it.\n"
+            "``protocols`` defaults to the filesystem's own. The registration lasts until the\n"
+            "database closes, for every connection to it, and a protocol registers once.",
+            nb::lock_self())
         .def("load_extension", &Connection::load_extension, "name"_a,
              nb::sig("def load_extension(self, name: str) -> None"),
              "Load an extension by name or path. Unsigned extensions require\n"

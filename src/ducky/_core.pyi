@@ -600,6 +600,16 @@ class Connection:
         its object. Does nothing when no source has the name.
         """
 
+    def register_filesystem(
+        self, filesystem: Any, protocols: str | Iterable[str] | None = None
+    ) -> None:
+        """
+        Read and write the paths of an fsspec filesystem from SQL: ``read_parquet``,
+        ``read_csv``, ``COPY ... TO`` and globs on ``<protocol>://`` paths call it.
+        ``protocols`` defaults to the filesystem's own. The registration lasts until the
+        database closes, for every connection to it, and a protocol registers once.
+        """
+
     def load_extension(self, name: str) -> None:
         """
         Load an extension by name or path. Unsigned extensions require

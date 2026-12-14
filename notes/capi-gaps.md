@@ -1,6 +1,6 @@
 # DuckDB API gaps for data loading and wrangling
 
-*Reviewed 2026-12-09 against DuckDB `0b977176`.*
+*Reviewed 2026-12-14 against DuckDB `07883fe6`.*
 
 This note tracks additions that would materially improve ducky's data-wrangling
 and ML data-loading workflows. It excludes extension-author APIs whose main use
@@ -111,20 +111,39 @@ binding would also remove SQL-literal workarounds for list and struct filters.
 
 ## Python-backed filesystems
 
-**C++ only:** `FileSystem::RegisterSubSystem` registers handlers for path
-prefixes. The C API can use an existing configured filesystem but cannot
-register one.
+**Done, through the v2 virtual file system** (`duckdb_v2_vfs_*`, unstable since
+`07883fe6`). `Connection.register_filesystem(fs, protocols=None)` registers a
+DuckDB file system for the prefixes `<protocol>://` whose callbacks call an
+fsspec filesystem, so `read_parquet`, `read_csv`, globs and `COPY ... TO` on
+those paths reach it. A protocol that is not the filesystem's own is an alias:
+its paths reach fsspec under the filesystem's first protocol.
 
-A filesystem adapter could make fsspec URLs directly readable by DuckDB and
-unify authentication, caching, and file discovery with the surrounding Python
-training stack. It needs either a stable C callback API upstream or a small C++
-adapter tied to the pinned DuckDB revision. Python calls on every small read
-would be expensive, so the adapter should favor large range reads and release
-the GIL while waiting on storage.
+DuckDB calls from its worker threads, several at once on one file. Reads are
+`cat_file(path, start, end)`, positional and without per-file Python state, so
+they need no lock, and each callback takes the GIL only around its Python call
+and copies the bytes without it. The glob callback reports each match's size,
+modification time and version tag (ETag, generation), which DuckDB hands back
+to the open: a glob over many shards costs one listing, not a lookup per file,
+and the modification time or tag lets DuckDB cache a file's bytes across
+queries. Without the glob callback DuckDB would never expand a pattern, so a
+path without a wildcard is answered with itself, as written.
 
-This is lower priority than using DuckDB's native `httpfs` and cloud extensions.
-It becomes worthwhile for protocols or credential systems those extensions do
-not support.
+Writes go through `fs.open(path, "wb")`. The files report themselves as not
+seekable, as object-store uploads are, so DuckDB writes them front to back, and
+`close` publishes the file while `abort` calls the file's `discard()` where it
+has one. Python's `FileNotFoundError` and `FileExistsError` reach DuckDB as the
+IO codes it tells apart.
+
+The registration lives as long as the database, as DuckDB keeps it, and the
+database's state owns the filesystem until then, so every connection to the
+database sees it. DuckDB keeps a name once registered, so a protocol registers
+once per database; there is no unregistering.
+
+**Still open:** a filesystem that cannot be read at an offset (`IS_SEEKABLE`
+false for reads), sync and truncate, and therefore attaching a database file
+through fsspec. DuckDB passes no context to file callbacks yet, so per-query
+secrets cannot reach the filesystem. DuckDB's native `httpfs` remains the faster
+path where it supports the protocol and credentials.
 
 ## Lower-priority C API surface
 
@@ -148,4 +167,5 @@ not support.
    databases, `cursor()` and `Pool`.
 2. Add batch-producing table functions and parallel Arrow conversion.
 3. Expose structured logical types and nested parameter binding.
-4. Revisit filesystem registration after native extensions prove insufficient.
+4. ~~Revisit filesystem registration after native extensions prove insufficient.~~
+   Done, as `register_filesystem` for fsspec filesystems.
