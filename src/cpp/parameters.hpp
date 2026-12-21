@@ -41,6 +41,7 @@ class V2Parameters {
     std::vector<const char*> name_ptrs_;
     std::vector<idx_t> name_lengths_;
     V2Values values_;
+    std::vector<PyObject*> ancestors_;
 };
 
 }  // namespace ducky
