@@ -105,8 +105,8 @@ class _Batcher:
         self.capacity = capacity
         self.rng = rng
         self.bufs: dict[str, np.ndarray] = {}
+        self.slots: np.ndarray | None = None
         self.n = 0  # rows waiting
-        self.head = 0  # where they start; only front takes move it
 
     def push(self, block: dict[str, np.ndarray]) -> Iterator[dict[str, np.ndarray]]:
         k = len(next(iter(block.values())))
@@ -122,7 +122,11 @@ class _Batcher:
             self._append(block, 0, at)
             if self.n < bs:
                 return
-            yield self._take_front()
+            # A completed sequential buffer belongs to this batch. The next
+            # partial block gets a new buffer, so the consumer can keep it.
+            batch, self.bufs = self.bufs, {}
+            self.n = 0
+            yield batch
         # Whole batches are cut from the block itself.
         # Passing them through the buffer would copy every row twice.
         while k - at >= bs:
@@ -131,71 +135,70 @@ class _Batcher:
         self._append(block, at, k)
 
     def finish(self) -> Iterator[dict[str, np.ndarray]]:
-        if self.capacity is not None and self.n and self.rng is not None:
-            perm = self.rng.permutation(self.n)
-            for buf in self.bufs.values():
-                buf[: self.n] = buf[perm]
-        while self.n >= self.batch_size:
-            yield self._take_front()
+        if self.slots is not None and self.n:
+            assert self.rng is not None
+            order = self.slots[self.rng.permutation(self.n)]
+            for start in range(0, self.n, self.batch_size):
+                indices = order[start : start + self.batch_size]
+                if len(indices) == self.batch_size or not self.drop_last:
+                    yield {name: buf.take(indices, axis=0) for name, buf in self.bufs.items()}
+            self.n = 0
+            return
         if self.n and not self.drop_last:
-            yield self._take_front(self.n)
+            yield {name: buf[: self.n].copy() for name, buf in self.bufs.items()}
+        self.n = 0
 
     def _append(self, block: dict[str, np.ndarray], lo: int, hi: int) -> None:
-        """Add rows ``lo`` to ``hi`` of ``block`` behind the waiting rows."""
-        if hi <= lo:
-            return
-        self._reserve(block, self.n + hi - lo)
-        end = self.head + self.n
-        for name, arr in block.items():
-            self.bufs[name][end : end + hi - lo] = arr[lo:hi]
-        self.n += hi - lo
-
-    def _reserve(self, block: dict[str, np.ndarray], rows: int) -> None:
-        """Make room for ``rows`` waiting rows, starting at the front of the buffers."""
+        """Append to the free slots, growing only when a larger block arrives."""
         import numpy as np
 
-        have = len(next(iter(self.bufs.values()))) if self.bufs else 0
-        if self.head + rows <= have:
+        if hi <= lo:
             return
-        cap = have if rows <= have else max(rows, (self.capacity or 0) + self.batch_size, 2 * have)
-        live = slice(self.head, self.head + self.n)
-        for name, arr in block.items():
-            old = self.bufs.get(name)
-            if cap == have and old is not None:
-                # The rows already taken left room at the front.
-                old[: self.n] = old[live]
-                continue
-            grown = np.empty((cap, *arr.shape[1:]), dtype=arr.dtype)
-            if old is not None:
-                grown[: self.n] = old[live]
-            self.bufs[name] = grown
-        self.head = 0
+        end = self.n + hi - lo
+        have = len(next(iter(self.bufs.values()))) if self.bufs else 0
+        if end > have:
+            # A draw leaves fewer than capacity rows. Reserve space for
+            # one more input block so steady-sized blocks never force growth.
+            cap = self.batch_size if self.capacity is None else self.capacity + hi - lo
+            if self.capacity is not None:
+                # The prefix maps waiting rows to storage. The suffix holds
+                # reusable slots, including the rows selected by previous draws.
+                slots = np.arange(cap)
+                if self.slots is not None:
+                    slots[:have] = self.slots
+                self.slots = slots
+            for name, arr in block.items():
+                grown = np.empty((cap, *arr.shape[1:]), dtype=arr.dtype)
+                if have:
+                    grown[:have] = self.bufs[name]
+                self.bufs[name] = grown
 
-    def _take_front(self, rows: int | None = None) -> dict[str, np.ndarray]:
-        # Advancing `head` leaves the other rows in place.
-        # Moving them forward on every batch would move a block's rows once per batch cut from it.
-        bs = self.batch_size if rows is None else rows
-        out = {name: buf[self.head : self.head + bs].copy() for name, buf in self.bufs.items()}
-        self.n -= bs
-        self.head = self.head + bs if self.n else 0
-        return out
+        dest = slice(self.n, end)
+        rows = self.slots[dest] if self.slots is not None else dest
+        for name, arr in block.items():
+            self.bufs[name][rows] = arr[lo:hi]
+        self.n = end
 
     def _take_random(self) -> dict[str, np.ndarray]:
         import numpy as np
 
         assert self.rng is not None
         bs, n = self.batch_size, self.n
-        picked = np.sort(self.rng.choice(n, bs, replace=False))
-        out = {name: buf[picked] for name, buf in self.bufs.items()}
-        # Unpicked rows among the last `bs` fill the holes below them, so the buffer stays dense.
-        # Both sets have the same size.
+        assert self.slots is not None
+        picked = self.rng.choice(n, bs, replace=False)
+        picked.sort()
+        indices = self.slots[picked]
+        out = {name: buf.take(indices, axis=0) for name, buf in self.bufs.items()}
+        # Keep the original tail-to-hole order for seeded replay. Only the
+        # slot indices move, even for wide tensors.
         tail = n - bs
-        holes = picked[picked < tail]
+        split = picked.searchsorted(tail)
+        holes = picked[:split]
         picked_in_tail = np.zeros(bs, dtype=bool)
-        picked_in_tail[picked[picked >= tail] - tail] = True
+        picked_in_tail[picked[split:] - tail] = True
         movers = tail + np.flatnonzero(~picked_in_tail)
-        for buf in self.bufs.values():
-            buf[holes] = buf[movers]
+        self.slots[holes] = self.slots[movers]
+        self.slots[tail:n] = indices
         self.n = tail
         return out
 
