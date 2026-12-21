@@ -24,6 +24,7 @@ from ._dataset import (
     Target,
     _bucket_expr,
     _check_columns,
+    _fit_statistics,
     _fold_ranges,
     _normalize_fields,
     _null_filter,
@@ -355,7 +356,12 @@ class Stream[ArrayT: AbstractArray]:
                 conn, source_sql, self._from(source_sql), train, field_specs
             )
             self._columns = _check_columns(resolved)
-            self._stats = self._standardization(conn)
+            self._stats = {
+                name: (f"{mean!r}::DOUBLE", f"{std!r}::DOUBLE")
+                for name, (mean, std) in _fit_statistics(
+                    conn, self._from(source_sql), train, resolved
+                ).items()
+            }
         finally:
             if own:
                 conn.close()
@@ -433,34 +439,6 @@ class Stream[ArrayT: AbstractArray]:
     def _in_fold(self, fold: str) -> str:
         lo, hi = self._ranges[fold]
         return f"_ducky_bucket >= {lo} AND _ducky_bucket < {hi}"
-
-    def _standardization(self, con: Connection) -> dict[str, tuple[str, str]]:
-        """Train-fold mean and standard deviation (as SQL literals) per standardized column."""
-        wanted = [(alias, spec) for alias, _, spec in self._columns if spec.standardize]
-        if not wanted:
-            return {}
-        if "train" not in self._ranges:
-            raise ValueError(
-                "standardize=True requires a fold named 'train'; either rename "
-                "your training fold or compute statistics yourself in SQL"
-            )
-        aggregates = ", ".join(f"avg({spec.expr}), stddev_pop({spec.expr})" for _, spec in wanted)
-        sql = (
-            f"{self._from(_quote_literal(self.source))} "
-            f"SELECT count(*), {aggregates} FROM raw WHERE {self._in_fold('train')}"
-        )
-        row = con.sql(sql).fetchone()
-        assert row is not None
-        if row[0] == 0:
-            raise ValueError(
-                "standardize=True requires at least one row in the 'train' fold "
-                "after filtering/splitting, but it's empty; widen the split, check "
-                "drop_nulls, or drop standardize=True"
-            )
-        return {
-            alias: (f"{float(row[1 + 2 * i])!r}::DOUBLE", f"{float(row[2 + 2 * i])!r}::DOUBLE")
-            for i, (alias, _) in enumerate(wanted)
-        }
 
     def _shard_files(self, con: Connection, world: int) -> list[str] | None:
         """The source's files, if each of ``world`` shards can read only its own."""
