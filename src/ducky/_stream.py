@@ -211,20 +211,17 @@ def _prefetched(
     produce: Callable[[list[Connection]], Iterator[dict[str, np.ndarray]]],
     depth: int,
     interruptible: bool,
-) -> Iterator[dict[str, np.ndarray]]:
+) -> Generator[dict[str, np.ndarray], None, None]:
     """Run ``produce`` on a thread, keeping up to ``depth`` batches ready."""
     ready: queue.Queue[Any] = queue.Queue(maxsize=depth)
     stop = threading.Event()
     connections: list[Connection] = []  # the producer's, once open
 
     def put(item: Any) -> bool:
-        while not stop.is_set():
-            try:
-                ready.put(item, timeout=0.05)
-                return True
-            except queue.Full:
-                continue
-        return False
+        if stop.is_set():
+            return False
+        ready.put(item)
+        return not stop.is_set()
 
     def run() -> None:
         try:
@@ -244,6 +241,10 @@ def _prefetched(
             yield item
     finally:
         stop.set()
+        # One producer can have at most one put in flight. Free a slot even
+        # if it checked stop just before the consumer closed the iterator.
+        with contextlib.suppress(queue.Empty):
+            ready.get_nowait()
         if thread.is_alive() and interruptible and connections:
             # Cut short a long fetch, such as a global shuffle's sort.
             with contextlib.suppress(Error):  # the producer closed it meanwhile
