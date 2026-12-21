@@ -43,6 +43,11 @@ through it, for every connection to the database. DuckDB reads byte ranges on
 its own threads, and a glob's sizes and modification times spare each matched
 file a lookup of its own.
 
+Exclusive creation relies on the backend's `xb` guarantees. Updating an existing
+file without truncation requires seekable `r+b` support. Unsupported modes fail
+without falling back to truncation. Ducky rejects private-file requests because
+fsspec has no portable way to guarantee owner-only permissions.
+
 ```python
 import fsspec
 

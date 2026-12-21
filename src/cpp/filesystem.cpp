@@ -3,6 +3,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -41,8 +42,8 @@ struct OpenFile {
     std::string path;
     // Set for a file opened for writing: the fsspec file, which publishes it on close.
     nb::object writer;
-    std::atomic<idx_t> written{0};  // the size of a written file
-    V2FileMetadata metadata;        // what a read file's open learned
+    std::atomic<idx_t> size{0};  // the size of a written file
+    V2FileMetadata metadata;     // what a read file's open learned
 };
 
 // An error with the code DuckDB should see, such as a missing file.
@@ -240,19 +241,22 @@ void fs_glob(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle, con
 void fs_remove_file(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_remove_file_info_handle,
                     const char* path, idx_t path_length, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
-    report_io(err, "remove", std::string_view(path, path_length), [&] { adapter_of(info).attr("rm_file")(py_path(path, path_length)); });
+    report_io(err, "remove", std::string_view(path, path_length),
+              [&] { adapter_of(info).attr("rm_file")(py_path(path, path_length)); });
 }
 
 void fs_create_directory(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_create_directory_info_handle,
                          const char* path, idx_t path_length, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
-    report_io(err, "create directory", std::string_view(path, path_length), [&] { adapter_of(info).attr("makedirs")(py_path(path, path_length)); });
+    report_io(err, "create directory", std::string_view(path, path_length),
+              [&] { adapter_of(info).attr("makedirs")(py_path(path, path_length)); });
 }
 
 void fs_remove_directory(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_remove_directory_info_handle,
                          const char* path, idx_t path_length, duckdb_v2_error_info_handle* err) {
     nb::gil_scoped_acquire gil;
-    report_io(err, "remove directory", std::string_view(path, path_length), [&] { adapter_of(info).attr("rm_dir")(py_path(path, path_length)); });
+    report_io(err, "remove directory", std::string_view(path, path_length),
+              [&] { adapter_of(info).attr("rm_dir")(py_path(path, path_length)); });
 }
 
 void fs_move(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_move_info_handle, const char* source,
@@ -269,6 +273,8 @@ void fs_move(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_move_info_handle, con
 struct OpenFlags {
     bool read = false;
     bool write = false;
+    bool create = false;
+    bool truncate = false;
     bool append = false;
     bool exclusive = false;
 };
@@ -281,16 +287,21 @@ OpenFlags parse_flags(const DUCKDB_V2_FILE_FLAG* flags, idx_t count) {
                 out.read = true;
                 break;
             case DUCKDB_V2_FILE_FLAG_WRITE:
-            case DUCKDB_V2_FILE_FLAG_CREATE:
-            case DUCKDB_V2_FILE_FLAG_CREATE_NEW:
                 out.write = true;
+                break;
+            case DUCKDB_V2_FILE_FLAG_CREATE:
+                out.write = out.create = true;
+                break;
+            case DUCKDB_V2_FILE_FLAG_CREATE_NEW:
+                out.write = out.truncate = true;
                 break;
             case DUCKDB_V2_FILE_FLAG_APPEND:
                 out.write = true;
                 out.append = true;
                 break;
-            case DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE:
             case DUCKDB_V2_FILE_FLAG_PRIVATE:
+                throw DuckyError("fsspec cannot guarantee owner-only permissions");
+            case DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE:
                 out.exclusive = true;
                 break;
             default:  // locks, caching and logging hints
@@ -309,22 +320,16 @@ void open_for_write(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info
         throw DuckyError("file system '" + ctx.name +
                          "' cannot open a file for reading and writing");
     }
-    if (flags.exclusive || flags.append) {
-        nb::object existing = adapter.attr("info")(path);
-        if (!existing.is_none()) {
-            if (flags.exclusive) {
-                throw IoError(DUCKDB_V2_ERROR_IO_FILE_EXISTS, "File exists: " + file.path);
-            }
-            if (!existing[1].is_none()) file.written = nb::cast<idx_t>(existing[1]);
-        }
-    }
-    file.writer = adapter.attr("open_write")(path, flags.append);
+    nb::object opened = adapter.attr("open_write")(path, flags.create, flags.truncate, flags.append,
+                                                   flags.exclusive);
+    file.writer = opened[0];
+    file.size = nb::cast<idx_t>(opened[1]);
     // fsspec files write forward only, as object stores upload, so DuckDB never seeks them.
     V2Error e;
     e.check(duckdb_v2_vfs_file_open_set_property(op, DUCKDB_V2_FILE_PROPERTY_IS_SEEKABLE, false,
                                                  e.out()));
     Entry entry;
-    entry.size = file.written.load();
+    entry.size = file.size.load();
     *out_metadata = metadata_of(entry).release();
 }
 
@@ -420,27 +425,21 @@ void file_read_at(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_read_at_inf
 }
 
 void file_write_at(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_write_at_info_handle, void* data,
-                   const void* buffer, idx_t buffer_size, idx_t, idx_t* bytes_written,
+                   const void* buffer, idx_t buffer_size, idx_t location, idx_t* bytes_written,
                    duckdb_v2_error_info_handle* err) {
     // The file is not seekable, so every write continues where the last one ended.
     auto& file = *static_cast<OpenFile*>(data);
     nb::gil_scoped_acquire gil;
     report_io(err, "write", file.path, [&] {
-        if (!file.writer.is_valid())
-            throw DuckyError("the file is closed");
-        nb::object view =
-            nb::steal(PyMemoryView_FromMemory(static_cast<char*>(const_cast<void*>(buffer)),
-                                              static_cast<Py_ssize_t>(buffer_size), PyBUF_READ));
-        if (!view.is_valid()) throw nb::python_error();
-        nb::object n = file.writer.attr("write")(view);
-        // DuckDB reuses the buffer, so a file that kept the view would read other bytes.
-        view.attr("release")();
+        if (!file.writer.is_valid()) throw DuckyError("the file is closed");
+        // A Python writer may retain a slice beyond the lifetime of DuckDB's buffer.
+        nb::object n = file.writer.attr("write")(nb::bytes(buffer, buffer_size));
         idx_t written = n.is_none() ? buffer_size : nb::cast<idx_t>(n);
         if (written > buffer_size) {
             throw DuckyError("wrote " + std::to_string(buffer_size) + " bytes, reported " +
                              std::to_string(written));
         }
-        file.written += written;
+        file.size = std::max(file.size.load(), location + written);
         *bytes_written = written;
     });
 }
@@ -454,7 +453,7 @@ void file_stat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, v
             return;
         }
         Entry entry;
-        entry.size = file.written.load();
+        entry.size = file.size.load();
         *metadata = metadata_of(entry).release();
     });
 }
