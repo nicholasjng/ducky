@@ -146,6 +146,11 @@ for epoch in range(n_epochs):
 
 DataLoader workers and `torch.distributed` ranks each read their own share,
 and ranks get equally many rows, so they take the same number of steps.
+Reuse the same stream across epochs to amortize database startup. By default
+each stream keeps a private DuckDB database alive until the stream is released.
+Each iterator gets an independent cursor. Passing `con=` instead runs queries
+on the supplied connection, so finish the iterator before reusing that connection.
+
 With a `key`, rows keep their fold however the data is sharded, and a
 multi-file Parquet source is sharded by file. `state_dict()` and
 `load_state_dict()` resume an epoch part-way through.
