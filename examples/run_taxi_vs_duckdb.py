@@ -62,15 +62,11 @@ def main() -> None:
             f"{load_s + train_s:>11.3f}{float(r['val_mae']):>15.3f}"
         )
 
-    ducky_load = float(results["ducky"]["load_s"])
-    other_load = float(results["duckdb-python"]["load_s"])
-    faster = "ducky" if ducky_load < other_load else "duckdb-python"
-    ratio = max(ducky_load, other_load) / min(ducky_load, other_load)
-    print(f"\nData loading: {faster} was {ratio:.2f}x faster on this run.")
-    print(
-        "(Both engines reach equivalent val MAE; training itself is identical code — "
-        "see _taxi_common.py.)"
-    )
+    if len({r["n"] for r in results.values()}) != 1:
+        raise RuntimeError("engines loaded different row counts")
+    delta = abs(float(results["ducky"]["val_mae"]) - float(results["duckdb-python"]["val_mae"]))
+    print(f"Absolute validation MAE difference: {delta:.4f} min")
+    print("For repeated loader timings use benchmarks/bench_taxi.py with mew.")
 
 
 if __name__ == "__main__":
