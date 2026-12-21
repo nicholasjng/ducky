@@ -53,28 +53,54 @@ def prepare(data_dir: Path, seq_len: int, shards: int) -> None:
         if not raw.exists():
             raw.parent.mkdir(parents=True, exist_ok=True)
             urllib.request.urlretrieve(PARQUET.format(split=split), raw)
-        table = pq.read_table(raw)
         start = time.perf_counter()
-        ids = tokenizer(
-            table["text"].to_pylist(),
-            padding="max_length",
-            truncation=True,
-            max_length=seq_len,
-            return_tensors="np",
-        )["input_ids"].astype(np.int32)
-        print(f"{split}: tokenized {len(ids)} rows in {time.perf_counter() - start:.1f}s")
-        out = pa.table(
-            {
-                "id": pa.array(np.arange(len(ids))),
-                "label": table["label"].cast(pa.int8()),
-                "input_ids": pa.FixedSizeListArray.from_arrays(ids.reshape(-1), seq_len),
-            }
-        )
         target = data_dir / split
         target.mkdir(exist_ok=True)
         n = shards if split == "train" else 1
-        for i, rows in enumerate(np.array_split(np.arange(len(ids)), n)):
-            pq.write_table(out.take(rows), target / f"part-{i:02d}.parquet")
+        source = pq.ParquetFile(raw)
+        if not 1 <= n <= source.metadata.num_rows or seq_len <= 0:
+            raise ValueError("need a positive sequence length and at least one row per shard")
+        # Only one tokenizer batch and one output writer need to be live.
+        batches = iter(source.iter_batches(batch_size=2048, columns=["text", "label"]))
+        batch = next(batches)
+        offset = 0
+        schema = pa.schema(
+            [("id", pa.int64()), ("label", pa.int8()), ("input_ids", pa.list_(pa.int32(), seq_len))]
+        )
+        outputs = set()
+        for i in range(n):
+            end = (i + 1) * source.metadata.num_rows // n
+            path = target / f"part-{i:02d}.parquet"
+            outputs.add(path)
+            with pq.ParquetWriter(path, schema) as writer:
+                while offset < end:
+                    if not len(batch):
+                        batch = next(batches)
+                    part = batch.slice(0, end - offset)
+                    batch = batch.slice(len(part))
+                    ids = tokenizer(
+                        part["text"].to_pylist(),
+                        padding="max_length",
+                        truncation=True,
+                        max_length=seq_len,
+                        return_tensors="np",
+                    )["input_ids"].astype(np.int32)
+                    writer.write_table(
+                        pa.Table.from_arrays(
+                            [
+                                pa.array(np.arange(offset, offset + len(part))),
+                                part["label"].cast(pa.int8()),
+                                pa.FixedSizeListArray.from_arrays(ids.reshape(-1), seq_len),
+                            ],
+                            schema=schema,
+                        )
+                    )
+                    offset += len(part)
+        # A second prepare with fewer shards must not duplicate old rows.
+        for path in target.glob("part-*.parquet"):
+            if path not in outputs and path.stem.removeprefix("part-").isdigit():
+                path.unlink()
+        print(f"{split}: prepared {offset} rows in {time.perf_counter() - start:.1f}s")
 
 
 def ducky_loader(
@@ -89,7 +115,7 @@ def ducky_loader(
         key="id",
         batch_size=batch_size,
         shuffle=ducky.shuffle(64, seed=0) if train else None,
-        drop_last=train,
+        drop_last=False,
         backend="torch",
     )
     loader = torch.utils.data.DataLoader(
@@ -110,12 +136,12 @@ def hf_loader(data_dir: Path, split: str, batch_size: int, workers: int, batched
             ds,
             batch_size=batch_size,
             shuffle=True,
-            drop_last=True,
+            drop_last=False,
             num_workers=workers,
             persistent_workers=workers > 0,
         )
     sampler = torch.utils.data.BatchSampler(
-        torch.utils.data.RandomSampler(ds), batch_size, drop_last=True
+        torch.utils.data.RandomSampler(ds), batch_size, drop_last=False
     )
     return torch.utils.data.DataLoader(
         ds,
@@ -136,6 +162,7 @@ def make_loader(args: argparse.Namespace, split: str = "train", train: bool = Tr
 
 
 def time_loader(args: argparse.Namespace) -> None:
+    torch.manual_seed(0)
     loader = make_loader(args)
     for epoch in range(args.epochs):
         if isinstance(loader.dataset, ducky.Stream):
@@ -149,7 +176,8 @@ def time_loader(args: argparse.Namespace) -> None:
             batches += 1
         elapsed = time.perf_counter() - start
         print(
-            f"{args.loader} epoch {epoch}: {batches} batches, {rows / elapsed:,.0f} rows/s, "
+            f"{args.loader} epoch {epoch}: {rows} rows in {batches} batches, "
+            f"{rows / elapsed:,.0f} rows/s, "
             f"{elapsed:.2f}s total, first batch after {first * 1000:.0f} ms"
         )
 
@@ -185,7 +213,7 @@ def train(args: argparse.Namespace) -> None:
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
     loader = make_loader(args)
 
-    step = 0
+    step = rows = 0
     wait = compute = 0.0
     start = time.perf_counter()
     for epoch in range(args.epochs):
@@ -205,6 +233,7 @@ def train(args: argparse.Namespace) -> None:
             fetched = time.perf_counter()
             compute += fetched - ready
             step += 1
+            rows += len(labels)
             if step % args.log_every == 0:
                 print(
                     f"step {step:>5} | loss {loss:.4f} | {step / (fetched - start):.1f} steps/s"
@@ -216,7 +245,7 @@ def train(args: argparse.Namespace) -> None:
             break
     elapsed = time.perf_counter() - start
     print(
-        f"\n{step} steps in {elapsed:.1f}s ({step * args.batch_size / elapsed:,.0f} rows/s) "
+        f"\n{step} steps in {elapsed:.1f}s ({rows / elapsed:,.0f} rows/s) "
         f"on {args.device} with {args.loader}, {args.workers} workers: "
         f"{wait:.1f}s waiting on data, {compute:.1f}s in the model"
     )

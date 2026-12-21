@@ -33,6 +33,7 @@ def load(backend: str) -> ducky.Dataset[Any]:
         URL,
         columns=COLUMNS,
         target=ducky.target("Survived"),
+        key="Name",
         drop_nulls=["Age"],
         split=ducky.split(0.8, seed=0),
         backend=backend,
@@ -50,9 +51,9 @@ def run_jax() -> None:
         return jax.nn.sigmoid(X @ w + b)
 
     def bce(params: Params, X: jax.Array, y: jax.Array) -> jax.Array:
-        p = model(params, X)
-        eps = 1e-7
-        return -jnp.mean(y * jnp.log(p + eps) + (1.0 - y) * jnp.log(1.0 - p + eps))
+        w, b = params
+        z = X @ w + b
+        return jnp.mean(jnp.logaddexp(0.0, z) - y * z)
 
     @jax.jit
     def step(params: Params, X: jax.Array, y: jax.Array, lr: float) -> Params:
@@ -95,9 +96,9 @@ def run_mlx() -> None:
         return mx.sigmoid(X @ w + b)
 
     def bce(params: Params, X: mx.array, y: mx.array) -> mx.array:
-        p = model(params, X)
-        eps = 1e-7
-        return -mx.mean(y * mx.log(p + eps) + (1.0 - y) * mx.log(1.0 - p + eps))
+        w, b = params
+        z = X @ w + b
+        return mx.mean(mx.logaddexp(0.0, z) - y * z)
 
     ds = load("mlx")
     Xtr, ytr = ds["train"].tensors()
