@@ -346,3 +346,42 @@ def test_close_wakes_producer_blocked_on_full_queue():
     iterator.close()
     assert finished.is_set()
     assert consumed == [0, 1, 2]
+
+
+def test_stream_reuses_database_with_independent_cursors(parquet_path, monkeypatch):
+    from ducky import _stream
+
+    calls = []
+
+    def opened():
+        calls.append(1)
+        return ducky.connect()
+
+    monkeypatch.setattr(_stream, "connect", opened)
+    data = ducky.stream(parquet_path, fields=FIELDS, batch_size=256, prefetch=0)
+    first = iter(data)
+    next(first)
+    np.testing.assert_array_equal(ids(data), np.arange(N))
+    np.testing.assert_array_equal(ids(first), np.arange(256, N))
+    assert len(calls) == 1
+
+
+def test_stream_pickle_reopens_database(parquet_path):
+    import pickle
+
+    data = ducky.stream(parquet_path, fields=FIELDS, batch_size=512)
+    expected = ids(data)
+    restored = pickle.loads(pickle.dumps(data))
+    np.testing.assert_array_equal(ids(restored), expected)
+    np.testing.assert_array_equal(ids(data), expected)
+
+
+def test_borrowed_connection_survives_abandoned_stream(con):
+    stream = ducky.stream(
+        "rows", con=con, fields={"i": ducky.vector("i", dtype="i64")}, batch_size=16
+    )
+    con.execute("CREATE TABLE rows AS SELECT i FROM range(10000) t(i)")
+    it = iter(stream)
+    next(it)
+    it.close()
+    assert con.sql("SELECT count(*) FROM rows").fetchitem() == 10000

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import queue
 import sys
 import threading
@@ -332,6 +333,7 @@ class Stream[ArrayT: AbstractArray]:
         self.prefetch = prefetch
         self.read_ahead = read_ahead
         self._con = con
+        self._database: tuple[int, Connection] | None = None
         self._columns = _check_columns(field_specs)
         ranges = _fold_ranges(split.fractions) if split is not None else [("train", 0, _N_BUCKETS)]
         self._ranges = {name: (lo, hi) for name, lo, hi in ranges}
@@ -395,11 +397,21 @@ class Stream[ArrayT: AbstractArray]:
             f"fields={list(self.field_specs)!r}, backend={self.backend!r}, epoch={self.epoch})"
         )
 
+    def __getstate__(self) -> dict[str, Any]:
+        # Spawned DataLoader workers need their own database and scheduler.
+        return {**vars(self), "_database": None}
+
     def _connect(self) -> tuple[Connection, bool]:
         if self._con is not None:
             return self._con, False
         # At the default 10 MiB read-ahead, wide rows like embeddings stream mostly single-threaded.
-        con = connect()
+        # Keep the private database warm, but never share an active cursor.
+        # A forked worker must neither use nor close the parent's scheduler.
+        pid = os.getpid()
+        database = self._database
+        if database is None:
+            database = self._database = (pid, connect())
+        con = database[1].cursor() if database[0] == pid else connect()
         con.execute(f"SET streaming_buffer_size = {_quote_literal(self.read_ahead)}")
         return con, True
 
@@ -708,7 +720,8 @@ def stream(
     Even shards read their own files only if the files hold nearly equal rows.
 
     ``prefetch`` batches are prepared on a background thread (0 disables it).
-    Each iteration opens its own connection.
+    Each iteration opens a new cursor on a private database kept for the
+    lifetime of the stream. Spawned workers open their own databases.
     On it, DuckDB executes up to ``read_ahead`` of results ahead of the reader.
     A stream on a given ``con`` keeps that connection's settings instead.
     Any other statement run on that connection meanwhile closes the stream.
