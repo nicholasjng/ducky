@@ -95,6 +95,48 @@ ds.categories["sex"]  # ['female', 'male']
 split = ducky.split({"train": 0.8, "val": 0.2}, group="PassengerId", stratify="Survived")
 ```
 
+### Fit once and reuse
+
+Fit on the training source before opening validation or serving data. The same
+pipeline can load arrays and stream batches. It retains no training connection.
+
+```python
+import ducky
+
+fitted = ducky.pipeline(
+    fields={
+        "X": ducky.matrix({
+            "price": ducky.feature("price", standardize=True),
+            "volume": ducky.feature("ln(1 + volume)", standardize=True),
+        }),
+        "market": ducky.category("market"),
+        "y": ducky.vector("next_return"),
+    }
+).fit("train.parquet")
+
+train = fitted.stream("train.parquet", batch_size=256, shuffle=ducky.shuffle(16))
+validation = fitted.dataset("validation.parquet")["train"]
+fitted.save("features.json")
+
+loaded = ducky.load_pipeline("features.json")
+inputs = loaded.stream("live.parquet", include=["X", "market"], batch_size=64)
+```
+
+With a single source, pass the same `split=` and stable `key=` to `fit` and
+the subsequent read. Only the training fold contributes statistics and learned
+categories. Without a split, each read returns the whole source under the
+default fold name `train`. Any `drop_nulls` columns must exist on every source,
+even when `include` omits a field.
+
+- `fitted.statistics` maps each standardized field or `matrix__column` to its
+  training mean and population standard deviation. Constant features use unit scale.
+- `fitted.categories` gives labels in code order. Keep the same input types across
+  sources. Labels match by DuckDB's text representation, even if ENUM order changes.
+  NULL and unseen labels get code `-1`. Handle that code before indexing embeddings.
+- JSON files contain SQL expressions and learned state. **Load only trusted files.**
+  Saved categories must be strings, booleans or finite numbers. Cast other category
+  expressions to `VARCHAR` before fitting if you plan to save them.
+
 ### Examples
 
 [Train a tiny language model with Ducky](notes/language-model-plan.md) walks through
@@ -105,6 +147,10 @@ a capacity decision with unequal shortage and surplus costs. Run
 `python examples/air_passengers.py` with Ducky and NumPy installed. The data is bundled.
 SQL computes lagged features before `to_numpy_folds` splits by target year, preserving
 history across split boundaries. Each forecast uses actuals through the previous month.
+
+[Fitted forecast](examples/fitted_forecast.py) predicts those same 24 months from
+December 1958 using only the calendar. It saves the preprocessing and model,
+then opens a new connection and streams predictions without a target column.
 
 The following examples run with `--backend jax` or `--backend mlx`.
 
