@@ -6,7 +6,7 @@ Start with one CPU batch. Finish with a reproducible TinyStories run and a timin
 
 ## 1. See the training example by eye (15 minutes)
 
-From the repository root, use the existing virtual environment. For a fresh checkout follow [DEVELOPMENT.md](../DEVELOPMENT.md). Read [prepare() in text_lm.py](../examples/text_lm.py#L53) and find where a token becomes a row, a window and an array. That example uses local Python source and JAX or MLX. We'll use PyTorch so the same loop can exercise four loaders.
+From the repository root, use the existing virtual environment. For a fresh checkout follow [DEVELOPMENT.md](../DEVELOPMENT.md). Read [prepare() in character_transformer.py](../examples/character_transformer.py#L53) and find where a token becomes a row, a window and an array. That example uses local Python source and JAX or MLX. We'll use PyTorch so the same loop can exercise four loaders.
 
 Run this in your shell. Before running it, write down the two targets you expect for a context length of four.
 

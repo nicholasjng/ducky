@@ -1,6 +1,7 @@
 """Small, offline checks for the training examples."""
 
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,32 +10,40 @@ import pyarrow.parquet as pq
 import pytest
 
 import ducky
-from examples import text_lm
+
+
+@pytest.fixture(autouse=True)
+def example_imports(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
 
 
 def test_language_windows_are_stable_and_train_only(tmp_path, monkeypatch):
+    from examples import character_transformer
+
     (tmp_path / "a.py").write_text("!" * 129)
     (tmp_path / "b.py").write_text("ab" * 65)
     monkeypatch.setattr(
-        text_lm, "sysconfig", SimpleNamespace(get_paths=lambda: {"stdlib": str(tmp_path)})
+        character_transformer,
+        "sysconfig",
+        SimpleNamespace(get_paths=lambda: {"stdlib": str(tmp_path)}),
     )
     with ducky.connect() as con:
-        train, val, vocab = text_lm.prepare(con, 2)
+        train, val, vocab = character_transformer.prepare(con, 2)
     assert train.shape == val.shape == (2, 65)
     assert "!" not in vocab
-    assert (val == text_lm.VOCAB - 1).all()
+    assert (val == character_transformer.VOCAB - 1).all()
     assert "".join(vocab[i] for i in train[:, :-1].ravel()) == "ab" * 64
     with ducky.connect() as con:
-        repeated = text_lm.prepare(con, 2)
+        repeated = character_transformer.prepare(con, 2)
     np.testing.assert_array_equal(train, repeated[0])
     np.testing.assert_array_equal(val, repeated[1])
     with pytest.raises(ValueError, match="two files"):
-        text_lm.prepare(con, 1)
+        character_transformer.prepare(con, 1)
 
 
 def test_classification_reprepare_and_partial_batches(tmp_path, monkeypatch):
     pytest.importorskip("torch")
-    from examples import text_classification as demo
+    from examples import ag_news_bert as demo
 
     def tokenize(texts, max_length, **kwargs):
         assert len(texts) <= 2048

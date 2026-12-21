@@ -11,7 +11,7 @@
 # ///
 """Train an MLP on millions of rows that DuckDB generates and prepares.
 
-The step up from ``titanic_jax.py``: millions of rows, features engineered in SQL, and
+The step up from ``titanic_logistic.py``: millions of rows, features engineered in SQL, and
 three hidden layers.
 DuckDB does everything up to the arrays:
 
