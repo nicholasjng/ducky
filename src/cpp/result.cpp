@@ -610,9 +610,11 @@ bool Execution::take_rows() {
     return static_cast<bool>(rows_);
 }
 
-bool Execution::run(std::chrono::steady_clock::time_point deadline) {
+bool Execution::run(std::chrono::steady_clock::time_point deadline,
+                    const std::atomic<bool>* cancelled) {
     V2Error err;
     while (!settled_) {
+        if (cancelled && cancelled->load()) throw DuckyError(kInterrupted);
         duckdb_v2_data_chunk_handle chunk = nullptr;
         DUCKDB_V2_RESULT_STEP_STATUS status;
         err.check(duckdb_v2_result_step(result_.get(), &chunk, &status, err.out()));

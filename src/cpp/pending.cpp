@@ -20,26 +20,18 @@ PendingResult::PendingResult(Connection& connection, std::shared_ptr<DuckDBHandl
       execution_(std::move(execution)) {}
 
 PendingResult::~PendingResult() {
-    // Cancel an abandoned coroutine.
-    // Ending the query waits for workers, which may need the GIL for Python callbacks.
-    if (execution_ && !execution_->settled()) {
+    if (execution_) {
         ScopedGilRelease release;
-        cancel_locked();
+        execution_.reset();
     }
-}
-
-void PendingResult::cancel_locked() {
-    if (!execution_) return;
-    duckdb_v2_connection_interrupt(handle_->connection_v2, nullptr);
-    execution_.reset();
-    running_.reset();
 }
 
 PendingState PendingResult::run_locked(std::chrono::steady_clock::time_point deadline) {
     if (!execution_) throw DuckyError("ducky: pending result already consumed");
     if (!error_.empty()) return PendingState::ERROR;
     try {
-        return execution_->run(deadline) ? PendingState::READY : PendingState::NOT_READY;
+        return execution_->run(deadline, &cancelled_) ? PendingState::READY
+                                                      : PendingState::NOT_READY;
     } catch (const DuckyError& e) {
         error_ = e.what();
         return PendingState::ERROR;
@@ -62,6 +54,7 @@ PendingState PendingResult::execute_task() {
 }
 
 std::string PendingResult::error() {
+    nb::gil_scoped_release release;
     std::lock_guard<std::mutex> lock(mu_);
     return error_;
 }
@@ -89,11 +82,13 @@ std::shared_ptr<Result> PendingResult::materialize() {
 }
 
 void PendingResult::drain() {
-    // Interrupt before waiting for an in-flight tick.
-    duckdb_v2_connection_interrupt(handle_->connection_v2, nullptr);
+    // Only the result belongs to us. A connection interrupt could hit the next query.
+    // Ask an in-flight tick to yield, then let result destruction abort this statement.
+    cancelled_.store(true);
     nb::gil_scoped_release release;
     std::lock_guard<std::mutex> lock(mu_);
-    cancel_locked();
+    execution_.reset();
+    running_.reset();
 }
 
 }  // namespace ducky

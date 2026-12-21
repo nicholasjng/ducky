@@ -3,6 +3,7 @@
 #include <nanobind/nanobind.h>
 #include <tsl/robin_map.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -73,8 +74,8 @@ class Execution {
     // Takes at least one step, so a short deadline still makes progress.
     // Waits while workers own the remaining tasks.
     // Call without the GIL, since workers may run Python callbacks.
-    bool run(std::chrono::steady_clock::time_point deadline);
-    bool settled() const { return settled_; }
+    bool run(std::chrono::steady_clock::time_point deadline,
+             const std::atomic<bool>* cancelled = nullptr);
 
    private:
     friend class Result;
