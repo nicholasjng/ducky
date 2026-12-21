@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -41,9 +42,8 @@ class PendingResult {
    private:
     // Requires mu_ and no GIL.
     PendingState run_locked(std::chrono::steady_clock::time_point deadline);
-    // Requires mu_ and no GIL.
-    void cancel_locked();
 
+    std::atomic<bool> cancelled_{false};
     std::mutex mu_;
     std::string error_;
     Connection& connection_;

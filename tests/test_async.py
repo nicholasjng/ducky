@@ -147,3 +147,25 @@ async def test_aexecute_binds_parameters_as_execute_does(con):
     assert (await con.aexecute("SELECT * FROM t WHERE a = $a", {"a": 1})).fetchall() == [
         (1, 1.5, None)
     ]
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+def test_stale_drain_leaves_next_query_alone(con, materialize):
+    old = con.make_pending("SELECT 1")
+    if materialize:
+        assert old.materialize().fetchitem() == 1
+    else:
+        old.drain()
+    new = con.make_pending("SELECT sum(i) FROM range(10000000) t(i)")
+    old.drain()
+    assert new.materialize().fetchitem() == 49_999_995_000_000
+
+
+async def test_drain_during_materialize(con):
+    pending = con.make_pending("SELECT sum(i % 7) FROM range(10000000000) t(i)")
+    task = asyncio.create_task(asyncio.to_thread(pending.materialize))
+    await asyncio.sleep(0.03)
+    await asyncio.to_thread(pending.drain)
+    with pytest.raises(ducky.Error, match=r"interrupted|consumed"):
+        await task
+    assert con.sql("SELECT 1").fetchitem() == 1
