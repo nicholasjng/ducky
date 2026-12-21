@@ -319,3 +319,30 @@ def test_batcher_keeps_rows_in_order_across_blocks(batch_size, drop_last):
     kept = (start // batch_size) * batch_size if drop_last else start
     assert rows.tolist() == list(range(kept))
     assert all((b["b"][:, 0] == b["a"] * 2.0).all() for b in out)
+
+
+def test_close_wakes_producer_blocked_on_full_queue():
+    import threading
+
+    from ducky._stream import _prefetched
+
+    full = threading.Event()
+    finished = threading.Event()
+    consumed = []
+
+    def producer(_):
+        try:
+            for i in range(10):
+                consumed.append(i)
+                if i == 2:
+                    full.set()  # batch 1 already occupies the only slot
+                yield {"x": np.array([i])}
+        finally:
+            finished.set()
+
+    iterator = _prefetched(producer, 1, False)
+    assert next(iterator)["x"][0] == 0
+    assert full.wait(5)
+    iterator.close()
+    assert finished.is_set()
+    assert consumed == [0, 1, 2]
