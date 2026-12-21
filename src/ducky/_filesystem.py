@@ -169,8 +169,40 @@ class FsspecAdapter:
         """Bytes ``[start, end)``, fewer at the end of the file."""
         return self.fs.cat_file(self._path(path), start=start, end=end)
 
-    def open_write(self, path: str, append: bool) -> Any:
-        return self.fs.open(self._path(path), "ab" if append else "wb")
+    def open_write(
+        self, path: str, create: bool, truncate: bool, append: bool, exclusive: bool
+    ) -> tuple[Any, int]:
+        """Return a forward writer and the initial size seen by DuckDB."""
+        target = self._path(path)
+        if exclusive:
+            # Delegate exclusivity to the backend. An existence check races other writers.
+            return self.fs.open(target, "xb"), 0
+        if truncate:
+            return self.fs.open(target, "wb"), 0
+        if create and append:
+            writer = self.fs.open(target, "ab")
+        else:
+            # WRITE alone requires an existing file. CREATE preserves an existing tail.
+            try:
+                writer = self.fs.open(target, "r+b")
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    return self.fs.open(target, "xb"), 0
+                except FileExistsError:
+                    writer = self.fs.open(target, "r+b")
+        try:
+            if create and append:
+                return writer, writer.tell()
+            writer.seek(0, 2)
+            size = writer.tell()
+            if not append:
+                writer.seek(0)
+            return writer, size
+        except BaseException:
+            writer.close()
+            raise
 
     @staticmethod
     def abort(file: Any) -> None:

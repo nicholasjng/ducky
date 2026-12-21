@@ -180,3 +180,72 @@ def test_the_database_frees_the_filesystem_when_it_closes():
     del con
     gc.collect()
     assert ref() is None
+
+
+def test_open_write_preserves_existing_bytes(fs):
+    from ducky._filesystem import FsspecAdapter
+
+    adapter = FsspecAdapter(fs)
+    path = "memory://sentinel"
+    with pytest.raises(FileNotFoundError):
+        adapter.open_write(path, create=False, truncate=False, append=False, exclusive=False)
+    assert not fs.exists(path)
+    fs.pipe(path, b"sentinel")
+    with pytest.raises(FileExistsError):
+        adapter.open_write(path, create=True, truncate=False, append=False, exclusive=True)
+    assert fs.cat_file(path) == b"sentinel"
+    for create in (True, False):
+        writer, size = adapter.open_write(
+            path, create=create, truncate=False, append=False, exclusive=False
+        )
+        with writer:
+            assert size == 8
+            writer.write(b"S")
+        assert fs.cat_file(path) == b"Sentinel"
+    writer, size = adapter.open_write(
+        path, create=True, truncate=False, append=True, exclusive=False
+    )
+    with writer:
+        assert size == 8
+        writer.write(b"!")
+    assert fs.cat_file(path) == b"Sentinel!"
+
+
+def test_exclusive_create_race_keeps_other_writer(fs, monkeypatch):
+    from ducky._filesystem import FsspecAdapter
+
+    original = fs.open
+
+    def racing_open(path, mode):
+        with original(path, "xb") as other:
+            other.write(b"winner")
+        return original(path, mode)
+
+    monkeypatch.setattr(fs, "open", racing_open)
+    with pytest.raises(FileExistsError):
+        FsspecAdapter(fs).open_write(
+            "memory://race", create=True, truncate=False, append=False, exclusive=True
+        )
+    assert fs.cat_file("memory://race") == b"winner"
+
+
+def test_copy_writer_can_retain_buffers(con, fs, monkeypatch):
+    retained = []
+    original = fs.open
+
+    class Writer:
+        def __init__(self, file):
+            self.file = file
+
+        def write(self, data):
+            assert isinstance(data, bytes)
+            retained.append(memoryview(data)[:])
+            return len(data)
+
+        def close(self):
+            self.file.close()
+
+    monkeypatch.setattr(fs, "open", lambda path, mode: Writer(original(path, mode)))
+    con.execute("COPY (SELECT i FROM range(100000) t(i) ORDER BY i) TO 'memory://retained.csv'")
+    assert retained
+    assert b"".join(retained) == b"i\n" + b"".join(b"%d\n" % i for i in range(100000))
