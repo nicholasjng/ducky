@@ -385,3 +385,36 @@ def test_borrowed_connection_survives_abandoned_stream(con):
     next(it)
     it.close()
     assert con.sql("SELECT count(*) FROM rows").fetchitem() == 10000
+
+
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_shuffle_reuses_slots_without_changing_seeded_order(drop_last):
+    from ducky._stream import _Batcher
+
+    batcher = _Batcher(3, drop_last, 6, np.random.default_rng(42))
+    start = 0
+    batches = []
+    for size in (2, 7, 1, 13):
+        values = np.arange(start, start + size)
+        block = {"id": values, "matrix": np.stack([values, -values], axis=1)}
+        batches.extend(batcher.push(block))
+        for column in block.values():
+            column.fill(-1)
+        start += size
+    batches.extend(batcher.finish())
+    # Reference order before slot reuse, including growth after the first draws.
+    expected = [
+        [0, 5, 6],
+        [7, 3, 4],
+        [13, 18, 21],
+        [1, 12, 15],
+        [2, 9, 10],
+        [14, 19, 22],
+        [8, 17, 20],
+    ]
+    if not drop_last:
+        expected.append([16, 11])
+    assert [b["id"].tolist() for b in batches] == expected
+    for b in batches:
+        np.testing.assert_array_equal(b["matrix"][:, 0], b["id"])
+        np.testing.assert_array_equal(b["matrix"][:, 1], -b["id"])
