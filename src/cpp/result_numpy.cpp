@@ -272,6 +272,9 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                                   nb::object groups) {
     require_distinct_names();
     if (bounds.size() < 2) throw DuckyError("ducky: to_numpy_folds needs two bounds or more");
+    if (!std::is_sorted(bounds.begin(), bounds.end())) {
+        throw DuckyError("ducky: to_numpy_folds bounds must be nondecreasing");
+    }
     auto index_of = [&](const std::string& name) {
         auto it = schema_->name_to_idx.find(name);
         if (it == schema_->name_to_idx.end()) {
@@ -294,6 +297,7 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
     grouped[bucket_column] = true;
     std::vector<FoldOutput> matrices;
     if (!groups.is_none()) {
+        if (!nb::isinstance<nb::dict>(groups)) throw nb::type_error("groups must be a dict");
         for (auto [name, members] : nb::borrow<nb::dict>(groups)) {
             FoldOutput output;
             output.name = nb::cast<std::string>(name);
@@ -327,13 +331,20 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
     for (idx_t c = 0; c < column_count_; ++c) {
         if (!grouped[c]) outputs.push_back(FoldOutput{schema_->names[c], {c}, false});
     }
-    for (FoldOutput& matrix : matrices) outputs.push_back(std::move(matrix));
+    for (FoldOutput& matrix : matrices) {
+        auto it = schema_->name_to_idx.find(matrix.name);
+        if (it != schema_->name_to_idx.end() && !grouped[it->second]) {
+            throw DuckyError("ducky: matrix '" + matrix.name + "' would overwrite a column");
+        }
+        outputs.push_back(std::move(matrix));
+    }
 
     size_t folds = bounds.size() - 1;
     std::vector<std::vector<GrowBuffer>> buffers(folds);
     for (auto& fold : buffers) fold.resize(outputs.size());
     std::vector<idx_t> totals(folds, 0), counts(folds, 0);
     std::vector<char*> dst(folds, nullptr);
+    std::vector<size_t> touched;
     std::vector<int32_t> fold_of;
     std::vector<uint32_t> position;
     std::vector<char> scratch;
@@ -354,30 +365,25 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             uint64_t* key_validity = duckdb_vector_get_validity(key_vector);
             fold_of.assign(rows, -1);
             position.assign(rows, 0);
-            std::fill(counts.begin(), counts.end(), 0);
+            touched.clear();
+            int32_t whole = -1;
             for (idx_t r = 0; r < rows; ++r) {
                 if (key_validity && !duckdb_validity_row_is_valid(key_validity, r)) continue;
-                for (size_t k = 0; k < folds; ++k) {
-                    if (keys[r] >= bounds[k] && keys[r] < bounds[k + 1]) {
-                        fold_of[r] = static_cast<int32_t>(k);
-                        position[r] = static_cast<uint32_t>(counts[k]++);
-                        break;
-                    }
-                }
+                if (keys[r] < bounds.front() || keys[r] >= bounds.back()) continue;
+                auto hi = std::upper_bound(bounds.begin() + 1, bounds.end(), keys[r]);
+                size_t k = static_cast<size_t>(hi - bounds.begin() - 1);
+                if (counts[k] == 0) touched.push_back(k);
+                fold_of[r] = static_cast<int32_t>(k);
+                position[r] = static_cast<uint32_t>(counts[k]++);
+                if (counts[k] == rows) whole = fold_of[r];
             }
-            int32_t whole = -1;  // the fold that takes the whole chunk, if one does
-            for (size_t k = 0; k < folds; ++k) {
-                if (counts[k] == rows) whole = static_cast<int32_t>(k);
-            }
+            if (touched.empty()) continue;
             for (size_t o = 0; o < outputs.size(); ++o) {
                 const FoldOutput& output = outputs[o];
                 size_t width = output.columns.size();
                 size_t size = plans[output.columns[0]].elem_size;
-                for (size_t k = 0; k < folds; ++k) {
-                    dst[k] =
-                        counts[k]
-                            ? buffers[k][o].extend(static_cast<size_t>(counts[k]) * size * width)
-                            : nullptr;
+                for (size_t k : touched) {
+                    dst[k] = buffers[k][o].extend(static_cast<size_t>(counts[k]) * size * width);
                 }
                 for (size_t j = 0; j < width; ++j) {
                     idx_t c = output.columns[j];
@@ -413,7 +419,10 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
                     }
                 }
             }
-            for (size_t k = 0; k < folds; ++k) totals[k] += counts[k];
+            for (size_t k : touched) {
+                totals[k] += counts[k];
+                counts[k] = 0;
+            }
         }
     } catch (const DuckyError& e) {
         // The failed drain consumed rows, so later fetches must raise, not return the rest.
@@ -431,10 +440,11 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             nb::capsule owner = buffers[k][o].release(data);
             if (output.matrix) {
                 size_t shape[2] = {static_cast<size_t>(totals[k]), output.columns.size()};
-                fold[output.name.c_str()] =
+                fold[nb::str(output.name.data(), output.name.size())] =
                     nb::cast(nb::ndarray<nb::numpy>(data, 2, shape, owner, nullptr, plan.dtype));
             } else {
-                fold[output.name.c_str()] = wrap_numpy(plan, data, totals[k], owner);
+                fold[nb::str(output.name.data(), output.name.size())] =
+                    wrap_numpy(plan, data, totals[k], owner);
             }
         }
         out.append(std::move(fold));

@@ -259,3 +259,25 @@ def test_chunk_dlpack_fixed_size_array(con):
     assert tensor.shape == (4, 2)
     np.testing.assert_array_equal(tensor.numpy(), chunk.column("e"))
     np.testing.assert_array_equal(tensor[3].numpy(), [3, 6])
+
+
+def test_fold_validation_preserves_cursor(con):
+    import ducky
+
+    result = con.sql("SELECT 1::BIGINT AS k, 10 AS x, 20 AS y")
+    with pytest.raises(ducky.Error, match="overwrite"):
+        result.to_numpy_folds("k", [0, 2], {"x": ["y"]})
+    with pytest.raises(ducky.Error, match="nondecreasing"):
+        result.to_numpy_folds("k", [0, 2, 1])
+    assert result.fetchone() == (1, 10, 20)
+
+
+def test_sparse_folds_across_chunks(con):
+    result = con.sql("""
+        SELECT CASE WHEN i = 3 THEN NULL ELSE i % 4 * 512 - 1 END AS k, i
+        FROM range(10000) t(i)
+    """)
+    folds = result.to_numpy_folds("k", [0, 0, *range(1, 1025)])
+    assert sum(len(f["i"]) for f in folds) == 5000
+    np.testing.assert_array_equal(folds[512]["i"], np.arange(1, 10000, 4))
+    np.testing.assert_array_equal(folds[1024]["i"], np.arange(2, 10000, 4))
