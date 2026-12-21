@@ -13,14 +13,12 @@ import time
 
 import duckdb
 import jax
-import jax.numpy as jnp
 import numpy as np
 from _taxi_common import (
     DEFAULT_MONTHS,
     EPOCHS,
     FEATURE_EXPRS,
-    STANDARDIZE,
-    TARGET_EXPR,
+    feature_sql,
     init_params,
     prep_sql,
     report,
@@ -28,8 +26,15 @@ from _taxi_common import (
 )
 
 TABLE = "trips"
-N_BUCKETS = 1000  # matches ducky._dataset's hash-bucket resolution
-TRAIN_FRACTION = 0.8
+
+
+def load(con):
+    raw = con.execute(feature_sql(TABLE)).fetchnumpy()
+    # The chronological split is contiguous. Slice views avoid boolean-index copies.
+    n = np.searchsorted(raw["fold"], 1)
+    X = np.stack([raw[c] for c in FEATURE_EXPRS], axis=1)
+    y = raw["y"]
+    return jax.device_put((X[:n], y[:n], X[n:], y[n:]))
 
 
 def main() -> None:
@@ -41,31 +46,7 @@ def main() -> None:
     n = con.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0]
 
     t0 = time.perf_counter()
-    cols = list(FEATURE_EXPRS)
-    select_cols = ", ".join(f"{expr} AS {name}" for name, expr in FEATURE_EXPRS.items())
-    # Same hash-bucket split as ducky._dataset._bucket_expr (seed=0), so both scripts split alike.
-    bucket_expr = f"(hash(row_number() OVER (), 0) % {N_BUCKETS})"
-    raw = con.execute(
-        f"SELECT {select_cols}, {TARGET_EXPR} AS y, {bucket_expr} AS _bucket FROM {TABLE}"
-    ).fetchnumpy()
-
-    bucket = raw["_bucket"]
-    train_mask = bucket < int(TRAIN_FRACTION * N_BUCKETS)
-    val_mask = ~train_mask
-
-    X = np.stack([raw[c] for c in cols], axis=1).astype(np.float32)
-    y = raw["y"].astype(np.float32)
-
-    standardize_mask = np.array([c in STANDARDIZE for c in cols])
-    mean = X[train_mask][:, standardize_mask].mean(axis=0)
-    std = X[train_mask][:, standardize_mask].std(axis=0)
-    std[std == 0] = 1.0  # constant column -> untouched, matching ducky's convention
-    X[:, standardize_mask] = (X[:, standardize_mask] - mean) / std
-
-    Xtr = jnp.asarray(X[train_mask])
-    ytr = jnp.asarray(y[train_mask])
-    Xval = jnp.asarray(X[val_mask])
-    yval = jnp.asarray(y[val_mask])
+    Xtr, ytr, Xval, yval = load(con)
     jax.block_until_ready((Xtr, ytr, Xval, yval))
     load_s = time.perf_counter() - t0
 

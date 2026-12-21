@@ -22,6 +22,7 @@ MEMORY_METRICS = ("memory.peak_bytes", "memory.allocations_per_iteration")
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--taxi", action="store_true", help="load January 2023 taxi data into JAX")
     parser.add_argument("--memory", action="store_true", help="add a memray pass per engine")
     parser.add_argument(
         "-t", "--tag", default=None, help="filter to a tag (select, insert, ml, udf, ...)"
@@ -69,7 +70,7 @@ def main() -> int:
                     [
                         "mew",
                         "run",
-                        str(SUITE),
+                        str(SUITE.with_name("bench_taxi.py") if args.taxi else SUITE),
                         *run_args,
                         *profile_args,
                         *filter_args,
@@ -78,7 +79,11 @@ def main() -> int:
                         str(results[name]),
                     ],
                     check=True,
-                    env={**os.environ, "DUCKY_BENCH_ENGINE": name},
+                    env={
+                        **os.environ,
+                        "DUCKY_BENCH_ENGINE": name,
+                        "DUCKY_BENCH_TAXI": "1" if args.taxi else "",
+                    },
                 )
         rc = 0
         for metric in metrics:

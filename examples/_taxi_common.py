@@ -38,7 +38,6 @@ def _cached_path(month: str) -> Path:
 
 # Feature name to SQL expression.
 FEATURE_EXPRS: dict[str, str] = {
-    "distance": "trip_distance",
     "passengers": "passenger_count",
     "hour_sin": "sin(2 * pi() * pickup_hour / 24.0)",
     "hour_cos": "cos(2 * pi() * pickup_hour / 24.0)",
@@ -46,9 +45,8 @@ FEATURE_EXPRS: dict[str, str] = {
     "dow_cos": "cos(2 * pi() * pickup_dow / 7.0)",
     "pu_loc": "PULocationID",
     "do_loc": "DOLocationID",
-    "payment_type": "payment_type",
 }
-STANDARDIZE = {"distance", "pu_loc", "do_loc"}
+STANDARDIZE = {"pu_loc", "do_loc"}
 TARGET_EXPR = "duration_min"
 N_FEATURES = len(FEATURE_EXPRS)
 
@@ -60,26 +58,42 @@ LR = 0.001
 
 def prep_sql(table: str, months: list[str]) -> list[str]:
     """Build a filtered table from locally cached Yellow Taxi data."""
-    paths = ", ".join(f"'{_cached_path(m)}'" for m in months)
+    paths = ", ".join("'" + str(_cached_path(m)).replace("'", "''") + "'" for m in months)
+    # Assume the rider supplies the destination zone at pickup. Exclude trips
+    # crossing the cutoff because their labels were unavailable at training time.
     return [
         f"""
         CREATE OR REPLACE TABLE {table} AS
-        SELECT
-            trip_distance,
-            passenger_count,
-            PULocationID,
-            DOLocationID,
-            payment_type,
-            hour(tpep_pickup_datetime) AS pickup_hour,
-            dayofweek(tpep_pickup_datetime) AS pickup_dow,
-            date_diff('minute', tpep_pickup_datetime, tpep_dropoff_datetime) AS duration_min
-        FROM read_parquet([{paths}], union_by_name = true)
-        WHERE trip_distance BETWEEN 0.1 AND 100
-          AND passenger_count BETWEEN 1 AND 6
-          AND fare_amount > 0
-          AND date_diff('minute', tpep_pickup_datetime, tpep_dropoff_datetime) BETWEEN 1 AND 180
-        """
+        WITH base AS (
+            SELECT tpep_pickup_datetime AS pickup, tpep_dropoff_datetime AS dropoff,
+                   filename, file_row_number, passenger_count, PULocationID, DOLocationID,
+                   hour(pickup) AS pickup_hour, dayofweek(pickup) AS pickup_dow,
+                   date_diff('minute', pickup, dropoff) AS duration_min
+            FROM read_parquet([{paths}], union_by_name=true, filename=true, file_row_number=true)
+            WHERE passenger_count BETWEEN 1 AND 6
+              AND PULocationID IS NOT NULL AND DOLocationID IS NOT NULL
+              AND date_diff('minute', tpep_pickup_datetime, tpep_dropoff_datetime) BETWEEN 1 AND 180
+        ), boundary AS (SELECT quantile_disc(pickup, 0.8) AS cutoff FROM base)
+        SELECT *, (pickup >= cutoff)::BIGINT AS fold
+        FROM base, boundary WHERE dropoff < cutoff OR pickup >= cutoff
+        ORDER BY pickup, filename, file_row_number
+    """
     ]
+
+
+def feature_sql(table: str) -> str:
+    """Both bindings project exactly the same ordered train and validation rows."""
+    features = []
+    for name, expr in FEATURE_EXPRS.items():
+        if name in STANDARDIZE:
+            mean = f"avg({expr}) FILTER (fold=0) OVER ()"
+            std = f"stddev_pop({expr}) FILTER (fold=0) OVER ()"
+            expr = f"({expr} - {mean}) / coalesce(nullif({std}, 0), 1)"
+        features.append(f"({expr})::FLOAT AS {name}")
+    return (
+        f"SELECT {', '.join(features)}, {TARGET_EXPR}::FLOAT AS y, fold FROM {table} "
+        "ORDER BY pickup, filename, file_row_number"
+    )
 
 
 class MLPParams(NamedTuple):
