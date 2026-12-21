@@ -32,6 +32,7 @@ Run with ``uv run examples/grain_jax.py``, and ``--rows``/``--shards`` to scale.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import tempfile
 import threading
 import time
@@ -159,7 +160,8 @@ class ShardSource:
             pool.close()
 
     def __repr__(self) -> str:  # Grain's checkpoints identify the source by its repr
-        return f"ShardSource(files={len(self.files)}, query={hash(self.query)})"
+        identity = hashlib.sha256(self.query.encode()).hexdigest()
+        return f"ShardSource(files={len(self.files)}, query={identity})"
 
     def __getstate__(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if k not in ("_pool", "_lock")}
@@ -210,6 +212,8 @@ def main() -> None:
         files = write_shards(Path(tmp), args.rows, args.shards)
         written = time.perf_counter()
         train_rows, stats = train_statistics(files)
+        if train_rows < BATCH_SIZE:
+            parser.error("increase --rows to produce a full training batch")
         print(
             f"wrote {args.rows:,} rows to {len(files)} shards in {written - start:.2f} s; "
             f"train statistics in {time.perf_counter() - written:.2f} s"

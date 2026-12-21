@@ -20,7 +20,7 @@ The array library then solves a ``d x d`` system:
 1. ridge regression from the normal equations ``(XᵀX + λI) w = Xᵀy``;
 2. PCA from the eigenvectors of the covariance matrix.
 
-Both are checked against the same computation on the full matrix.
+With --verify both are checked against the same computation on the full matrix.
 ``ducky.dataset`` loads that matrix as one array.
 
 Run with ``--backend jax`` or ``--backend mlx``, and ``--rows`` to scale.
@@ -99,6 +99,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--backend", choices=("jax", "mlx"), default="jax")
     parser.add_argument("--rows", type=int, default=5_000_000)
+    parser.add_argument("--verify", action="store_true", help="also load the full matrix")
     args = parser.parse_args()
     solve, eigh = solvers(args.backend)
 
@@ -121,23 +122,24 @@ def main() -> None:
     explained = values[order] / values.sum()
     print("pca: variance explained by the first 4 components:", np.round(explained[:4], 3))
 
-    # The full matrix is loaded only to check the reduced results against it.
-    start = time.perf_counter()
-    full = ducky.dataset(
-        "points",
-        columns={f"x{k}": ducky.feature(f"x{k}") for k in range(D)},
-        target=ducky.target("y"),
-        con=con,
-    )["train"]
-    X, y = full["X"].astype(np.float64), full["y"].astype(np.float64)
-    loaded = time.perf_counter() - start
-    w_full = np.linalg.solve(X.T @ X / n + RIDGE * np.eye(D), X.T @ y / n)
-    values_full = np.linalg.eigvalsh(np.cov(X, rowvar=False, bias=True))[::-1]
-    print(
-        f"full matrix ({full['X'].nbytes / 2**20:.0f} MB) loaded in {loaded:.2f} s: "
-        f"ridge differs by {np.abs(w - w_full).max():.1e}, "
-        f"eigenvalues by {np.abs(values[order] - values_full).max():.1e}"
-    )
+    if args.verify:
+        # The full matrix is loaded only to check the reduced results against it.
+        start = time.perf_counter()
+        full = ducky.dataset(
+            "points",
+            columns={f"x{k}": ducky.feature(f"x{k}") for k in range(D)},
+            target=ducky.target("y"),
+            con=con,
+        )["train"]
+        X, y = full["X"].astype(np.float64), full["y"].astype(np.float64)
+        loaded = time.perf_counter() - start
+        w_full = np.linalg.solve(X.T @ X / n + RIDGE * np.eye(D), X.T @ y / n)
+        values_full = np.linalg.eigvalsh(np.cov(X, rowvar=False, bias=True))[::-1]
+        print(
+            f"full matrix ({full['X'].nbytes / 2**20:.0f} MB) loaded in {loaded:.2f} s: "
+            f"ridge differs by {np.abs(w - w_full).max():.1e}, "
+            f"eigenvalues by {np.abs(values[order] - values_full).max():.1e}"
+        )
 
     # The projection is two feature expressions, so only the (rows, 2) result leaves DuckDB.
     top = vectors[:, order[:2]]

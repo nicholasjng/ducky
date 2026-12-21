@@ -84,6 +84,7 @@ def load(rows: int, backend: str) -> ducky.Dataset[Any]:
         columns=columns(),
         target=ducky.target("converted"),
         split=ducky.split({"train": 0.8, "val": 0.1, "test": 0.1}, seed=0),
+        key="i",
         con=con,
         backend=backend,
     )
@@ -128,18 +129,19 @@ def run_jax(ds: ducky.Dataset[Any], epochs: int) -> None:
         params = jax.tree.map(lambda p, a, b: p - scale * a / (jnp.sqrt(b) + 1e-8), params, m, v)
         return params, m, v, t
 
-    n_batches = Xtr.shape[0] // BATCH_SIZE
+    batch_size = min(BATCH_SIZE, Xtr.shape[0])
+    n_batches = Xtr.shape[0] // batch_size
 
     # Shuffling and scanning inside one compiled epoch enters Python once per epoch.
     @jax.jit
     def epoch(state: Any, key: jax.Array) -> tuple[Any, jax.Array]:
-        order = jax.random.permutation(key, Xtr.shape[0])[: n_batches * BATCH_SIZE]
+        order = jax.random.permutation(key, Xtr.shape[0])[: n_batches * batch_size]
 
         def step(state: Any, idx: jax.Array) -> tuple[Any, jax.Array]:
             value, grads = jax.value_and_grad(loss)(state[0], Xtr[idx], ytr[idx])
             return adam(state, grads), value
 
-        state, losses = jax.lax.scan(step, state, order.reshape(n_batches, BATCH_SIZE))
+        state, losses = jax.lax.scan(step, state, order.reshape(n_batches, batch_size))
         return state, jnp.mean(losses)
 
     @jax.jit
@@ -172,6 +174,7 @@ def run_mlx(ds: ducky.Dataset[Any], epochs: int) -> None:
     Xtr, ytr = ds["train"].tensors()
     Xval, yval = ds["val"].tensors()
 
+    mx.random.seed(0)
     layers: list[Any] = []
     sizes = (Xtr.shape[1], *HIDDEN)
     for m, n in itertools.pairwise(sizes):
@@ -198,13 +201,14 @@ def run_mlx(ds: ducky.Dataset[Any], epochs: int) -> None:
         correct = (z > 0) == (y > 0.5)
         return loss(model, X, y).item(), mx.mean(correct).item()  # ty: ignore[invalid-argument-type]
 
-    n_batches = Xtr.shape[0] // BATCH_SIZE
+    batch_size = min(BATCH_SIZE, Xtr.shape[0])
+    n_batches = Xtr.shape[0] // batch_size
     for e in range(epochs):
         start = time.perf_counter()
         order = mx.random.permutation(Xtr.shape[0])
         total = mx.zeros(())
         for b in range(n_batches):
-            idx = order[b * BATCH_SIZE : (b + 1) * BATCH_SIZE]
+            idx = order[b * batch_size : (b + 1) * batch_size]
             total = total + step(Xtr[idx], ytr[idx])
             mx.eval(state, total)
         val_loss, val_acc = evaluate(Xval, yval)
@@ -223,6 +227,8 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=5)
     args = parser.parse_args()
     ds = load(args.rows, args.backend)
+    if any(ds[fold]["X"].shape[0] == 0 for fold in ("train", "val", "test")):
+        parser.error("increase --rows until all three splits have data")
     (run_jax if args.backend == "jax" else run_mlx)(ds, args.epochs)
 
 

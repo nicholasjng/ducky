@@ -52,12 +52,14 @@ def rows(con: ducky.Connection, query: str, parameters: Any = None) -> list[tupl
 
 def prepare(con: ducky.Connection, files: int) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Tokenizing in SQL keeps the corpus out of Python until it is arrays."""
+    if files < 2:
+        raise ValueError("need at least two files for train and validation")
     glob = sysconfig.get_paths()["stdlib"] + "/*.py"
     script = f"""
         CREATE TABLE docs AS
         SELECT row_number() OVER (ORDER BY filename) - 1 AS doc,
                parse_filename(filename) AS name, content
-        FROM (FROM read_text('{glob}') ORDER BY size DESC LIMIT {files});
+        FROM (FROM read_text('{glob}') ORDER BY size DESC, filename LIMIT {files});
 
         CREATE TABLE chars AS
         SELECT doc, unnest(string_split(content, '')) AS ch,
@@ -67,25 +69,39 @@ def prepare(con: ducky.Connection, files: int) -> tuple[np.ndarray, np.ndarray, 
         -- Rare characters share id {VOCAB - 1}, which bounds the vocabulary.
         CREATE TABLE vocab AS
         SELECT ch, least(row_number() OVER (ORDER BY count(*) DESC, ch) - 1, {VOCAB - 1}) AS id
-        FROM chars GROUP BY ch;
+        FROM chars WHERE doc % 10 <> 0 GROUP BY ch;
 
         CREATE TABLE tokens AS
-        SELECT doc, pos, id::INTEGER AS id FROM chars JOIN vocab USING (ch);
+        SELECT doc, pos, coalesce(id, {VOCAB - 1})::INTEGER AS id
+        FROM chars LEFT JOIN vocab USING (ch);
 
-        -- Non-overlapping windows of {BLOCK + 1} tokens: inputs and shifted targets.
+        -- Share one boundary token so each transition has exactly one target.
         CREATE TABLE windows AS
-        SELECT doc, list(id ORDER BY pos)::INTEGER[{BLOCK + 1}] AS ids
-        FROM tokens GROUP BY doc, (pos - 1) // {BLOCK + 1}
-        HAVING count(*) = {BLOCK + 1};
+        WITH positions AS (
+            SELECT doc, pos, id, (pos - 1) // {BLOCK} AS i FROM tokens
+        ), shared AS (
+            FROM positions
+            UNION ALL
+            SELECT doc, pos, id, i - 1 FROM positions WHERE pos > 1 AND (pos - 1) % {BLOCK} = 0
+        )
+        SELECT doc, i, list(id ORDER BY pos)::INTEGER[{BLOCK + 1}] AS ids
+        FROM shared GROUP BY doc, i HAVING count(*) = {BLOCK + 1};
         """
     for statement in script.split(";"):
         if statement.strip():
             con.execute(statement)
-    # Hold out whole files, so validation text is unseen.
-    train = con.sql("SELECT ids FROM windows WHERE hash(doc) % 10 < 9").to_numpy()["ids"]
-    val = con.sql("SELECT ids FROM windows WHERE hash(doc) % 10 >= 9").to_numpy()["ids"]
-    chars = [ch for (ch,) in rows(con, f"SELECT ch FROM vocab WHERE id < {VOCAB - 1} ORDER BY id")]
-    return train, val, [*chars, "?"]
+    # Reserve every tenth file, including the first. Keep window order stable
+    # across parallel scans and sample validation across documents.
+    train = con.sql("SELECT ids FROM windows WHERE doc % 10 <> 0 ORDER BY doc, i").to_numpy()["ids"]
+    val = con.sql(
+        "SELECT ids FROM windows WHERE doc % 10 = 0 ORDER BY hash(doc, i), doc, i LIMIT 512"
+    ).to_numpy()["ids"]
+    if not len(train) or not len(val):
+        raise ValueError("need at least one complete window in each split")
+    vocab = ["?"] * VOCAB
+    for ch, idx in rows(con, f"SELECT ch, id FROM vocab WHERE id < {VOCAB - 1}"):
+        vocab[idx] = ch
+    return train, val, vocab
 
 
 def train_jax(train: np.ndarray, val: np.ndarray, steps: int) -> tuple[np.ndarray, Any]:
@@ -155,7 +171,7 @@ def train_jax(train: np.ndarray, val: np.ndarray, steps: int) -> tuple[np.ndarra
     params = init(jax.random.PRNGKey(0))
     zeros = jax.tree.map(jnp.zeros_like, params)
     state = (params, zeros, zeros, jnp.zeros((), jnp.int32))
-    data, held_out = jnp.asarray(train), jnp.asarray(val[:512])
+    data, held_out = jnp.asarray(train), jnp.asarray(val)
     rng = np.random.default_rng(0)
     start = time.perf_counter()
     for i in range(1, steps + 1):
@@ -194,6 +210,7 @@ def train_mlx(train: np.ndarray, val: np.ndarray, steps: int) -> tuple[np.ndarra
             mask = nn.MultiHeadAttention.create_additive_causal_mask(t)
             return self.head(self.blocks(x, mask))
 
+    mx.random.seed(0)
     model = Model()
     mx.eval(model.parameters())
     optimizer = optim.Adam(learning_rate=LEARNING_RATE)
@@ -202,7 +219,7 @@ def train_mlx(train: np.ndarray, val: np.ndarray, steps: int) -> tuple[np.ndarra
         return nn.losses.cross_entropy(model(batch[:, :-1]), batch[:, 1:], reduction="mean")
 
     value_and_grad = nn.value_and_grad(model, loss)
-    data, held_out = mx.array(train), mx.array(val[:512])
+    data, held_out = mx.array(train), mx.array(val)
     rng = np.random.default_rng(0)
     start = time.perf_counter()
     for i in range(1, steps + 1):
@@ -223,7 +240,7 @@ def train_mlx(train: np.ndarray, val: np.ndarray, steps: int) -> tuple[np.ndarra
 
 
 def sample(next_logits: Any, vocab: list[str], prompt: str, length: int) -> str:
-    lookup = {ch: i for i, ch in enumerate(vocab)}
+    lookup = {ch: i for i, ch in reversed(list(enumerate(vocab)))}
     ids = np.array([lookup.get(ch, VOCAB - 1) for ch in prompt], dtype=np.int32)
     rng = np.random.default_rng(0)
     for _ in range(length):
@@ -265,7 +282,7 @@ def main() -> None:
     print(
         f"{args.files} files, {n_tokens:,} characters tokenized in SQL in "
         f"{time.perf_counter() - start:.1f} s: {len(train):,} train and {len(val):,} "
-        f"validation windows of {BLOCK + 1} tokens"
+        f"sampled validation windows of {BLOCK + 1} tokens"
     )
 
     token_vectors, next_logits = (train_jax if args.backend == "jax" else train_mlx)(
