@@ -34,6 +34,7 @@ from ._dataset import (
     tensor,
     vector,
 )
+from ._pipeline import FittedPipeline, Pipeline, load_pipeline, pipeline
 from ._pool import Pool
 from ._profile import (
     ProfileConfig,
@@ -80,8 +81,10 @@ __all__ = [
     "DuckDBConfig",
     "Error",
     "Feature",
+    "FittedPipeline",
     "Fold",
     "Matrix",
+    "Pipeline",
     "Pool",
     "PreparedStatement",
     "ProfileConfig",
@@ -100,7 +103,9 @@ __all__ = [
     "feature",
     "format_profiling_info",
     "jsonl_profile_sink",
+    "load_pipeline",
     "matrix",
+    "pipeline",
     "profile",
     "progress_bar",
     "shuffle",
