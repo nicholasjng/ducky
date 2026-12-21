@@ -3,6 +3,7 @@
 #include <datetime.h>
 #include <nanobind/stl/string.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -103,19 +104,19 @@ std::optional<duckdb_decimal> decimal_parts(nb::handle value, idx_t idx) {
     for (nb::handle d : parts.attr("digits")) {
         digits.push_back(static_cast<char>('0' + nb::cast<int>(d)));
     }
-    if (exp > 0) digits.append(static_cast<size_t>(exp), '0');
-    size_t first = digits.find_first_not_of('0');
-    int64_t significant =
-        first == std::string::npos ? 1 : static_cast<int64_t>(digits.size() - first);
+    // Decimal.as_tuple() has no leading zeros except for zero itself.
+    if (digits == "0" && exp > 0) exp = 0;
     int64_t scale = exp < 0 ? -exp : 0;
-    int64_t width = significant > scale ? significant : (scale > 0 ? scale : 1);
-    nb::object unscaled = steal_or_throw(PyLong_FromString(digits.c_str(), nullptr, 10));
-    if (nb::cast<int>(parts.attr("sign"))) {
-        unscaled = steal_or_throw(PyNumber_Negative(unscaled.ptr()));
-    }
+    int64_t width =
+        std::max(scale, static_cast<int64_t>(digits.size()) + std::max<int64_t>(exp, 0));
     if (width > 38) {
         throw DuckyError("ducky: Decimal parameter at position " + std::to_string(idx) + " needs " +
                          std::to_string(width) + " digits; DuckDB DECIMAL holds at most 38");
+    }
+    if (exp > 0) digits.append(static_cast<size_t>(exp), '0');
+    nb::object unscaled = steal_or_throw(PyLong_FromString(digits.c_str(), nullptr, 10));
+    if (nb::cast<int>(parts.attr("sign"))) {
+        unscaled = steal_or_throw(PyNumber_Negative(unscaled.ptr()));
     }
     Int128 parts128 = py_long_to_int128(unscaled, /*is_signed=*/true);
     return duckdb_decimal{static_cast<uint8_t>(width), static_cast<uint8_t>(scale),
@@ -370,11 +371,18 @@ V2Value V2Parameters::convert_temporal(nb::handle value, idx_t idx) {
         nb::object offset = value.attr("utcoffset")();
         if (!offset.is_none()) {
             // An aware time keeps its offset as TIME WITH TIME ZONE.
-            int32_t seconds = static_cast<int32_t>(PyDateTime_DELTA_GET_DAYS(offset.ptr()) * 86400 +
-                                                   PyDateTime_DELTA_GET_SECONDS(offset.ptr()));
+            if (!PyDelta_Check(offset.ptr()) || PyDateTime_DELTA_GET_MICROSECONDS(offset.ptr())) {
+                throw DuckyError("ducky: TIME WITH TIME ZONE requires a whole-second offset");
+            }
+            int64_t seconds = int64_t{PyDateTime_DELTA_GET_DAYS(offset.ptr())} * 86400 +
+                              PyDateTime_DELTA_GET_SECONDS(offset.ptr());
+            if (seconds <= -16 * 3600 || seconds >= 16 * 3600) {
+                throw DuckyError("ducky: TIME WITH TIME ZONE offset exceeds 15:59:59");
+            }
             return b.made(duckdb_v2_value_create_time_tz(
-                factory_, duckdb_create_time_tz(duckdb_to_time(s).micros, seconds).bits, b.out(),
-                b.err()));
+                factory_,
+                duckdb_create_time_tz(duckdb_to_time(s).micros, static_cast<int32_t>(seconds)).bits,
+                b.out(), b.err()));
         }
         return b.made(
             duckdb_v2_value_create_time(factory_, duckdb_to_time(s).micros, b.out(), b.err()));
@@ -480,6 +488,17 @@ V2Value V2Parameters::convert(nb::handle value, idx_t idx, DUCKDB_V2_LOGICAL_TYP
                               static_cast<int64_t>(id.hi ^ (static_cast<uint64_t>(1) << 63))};
         return b.made(duckdb_v2_value_create_uuid(factory_, &h, b.out(), b.err()));
     }
+    // Track only the active path. Siblings may share the same list, and
+    // conversion hooks can recurse even without a container cycle.
+    if (ancestors_.size() >= 128) throw DuckyError("ducky: parameter nesting exceeds 128 levels");
+    if (std::find(ancestors_.begin(), ancestors_.end(), raw) != ancestors_.end()) {
+        throw DuckyError("ducky: cyclic parameter at position " + std::to_string(idx));
+    }
+    ancestors_.push_back(raw);
+    struct PopAncestor {
+        std::vector<PyObject*>& path;
+        ~PopAncestor() { path.pop_back(); }
+    } pop{ancestors_};
     if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
         return convert_list(value, idx);
     }

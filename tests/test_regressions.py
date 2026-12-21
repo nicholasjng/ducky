@@ -1106,3 +1106,54 @@ def test_a_list_parameter_keeps_its_element_type(con):
     assert con.execute("SELECT list_sum(?)", [list(range(50_000))]).fetchitem() == sum(
         range(50_000)
     )
+
+
+def test_recursive_parameter_paths_are_bounded():
+    script = """
+import ducky
+
+class Loop:
+    ndim = 1
+    def tolist(self):
+        return self
+
+con = ducky.connect()
+a = []
+a.append(a)
+b = {}
+b["child"] = b
+deep = 1
+for _ in range(150):
+    deep = [deep]
+for value in (a, b, Loop(), deep):
+    try:
+        con.execute("SELECT ?", [value])
+    except ducky.Error as exc:
+        assert "cyclic" in str(exc) or "nesting" in str(exc)
+    else:
+        raise AssertionError("recursive bind succeeded")
+shared = [1]
+assert con.execute("SELECT ?", [[shared, shared]]).fetchitem() == [[1], [1]]
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=15)
+
+
+def test_decimal_exponent_is_checked_before_padding(con):
+    from decimal import Decimal
+
+    for value in ("1e5000", "1e-5000"):
+        with pytest.raises(ducky.Error, match="at most 38"):
+            con.execute("SELECT ?", [Decimal(value)])
+    assert con.execute("SELECT ?", [Decimal("0e5000")]).fetchitem() == 0
+    assert con.execute("SELECT ?", [Decimal("1e37")]).fetchitem() == 10**37
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_time_offset_must_be_representable(con, sign):
+    for delta in (datetime.timedelta(microseconds=sign), datetime.timedelta(hours=16 * sign)):
+        value = datetime.time(12, tzinfo=datetime.timezone(delta))
+        with pytest.raises(ducky.Error, match="offset"):
+            con.execute("SELECT ?", [value])
+    delta = datetime.timedelta(seconds=sign * 57599)
+    value = datetime.time(12, tzinfo=datetime.timezone(delta))
+    assert con.execute("SELECT ?", [value]).fetchitem().utcoffset() == delta
