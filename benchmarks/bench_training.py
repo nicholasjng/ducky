@@ -113,6 +113,21 @@ def bench_first_batch(state: mew.State):
 
 
 @mew.benchmark(tags="training", use_real_time=True, min_time=0.2)
+def bench_cold_first_batch(state: mew.State):
+    """Include stream construction so deferred setup cannot hide in the fixture."""
+    with corpus() as path:
+        for _ in state:
+            data = stream(path)
+            iterator = iter(data)
+            try:
+                next(iterator)
+            finally:
+                with state.pause():
+                    iterator.close()
+                    del iterator, data
+
+
+@mew.benchmark(tags="training", use_real_time=True, min_time=0.2)
 def bench_resume(state: mew.State):
     with corpus() as path:
         data = stream(path, shuffle=True)
@@ -180,12 +195,28 @@ def bench_sequence_windows(state: mew.State):
     min_time=0.2,
 )
 def bench_train_throughput(state: mew.State, resident: bool):
+    _train(state, resident, 16)
+
+
+@mew.parametrize(
+    [{"resident": True}, {"resident": False}],
+    ids=["resident", "stream"],
+    tags="sustained",
+    min_warmup_time=0.2,
+    use_real_time=True,
+    min_time=0.2,
+)
+def bench_train_sustained(state: mew.State, resident: bool):
+    """Use every full batch to amortize iterator startup and early teardown."""
+    _train(state, resident, ROWS // BATCH)
+
+
+def _train(state: mew.State, resident: bool, steps: int):
     """Identical next-token updates, comparing device-resident batches with streamed ones."""
     import torch
 
     device = torch.device(os.environ.get("DUCKY_BENCH_DEVICE", "cpu"))
     torch.manual_seed(SEED)
-    steps = 16
     with corpus() as path:
         data = stream(path, backend="torch", prefetch=2)
         verify(data)
