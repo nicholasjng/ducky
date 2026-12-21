@@ -36,7 +36,7 @@ executor thread is held by a waiter. `Pool.execute()` and `Pool.aexecute()` run
 one query on a borrowed connection, and `Pool.connection()` lends one for a
 `with` or `async with` block. Queries on one pool share the database's worker
 threads, so its size bounds admitted queries, not CPU threads.
-`examples/grain_jax.py` reads its shards through one.
+`examples/grain_parquet_mlp.py` reads its shards through one.
 
 **Still open:** `stream()` on a given connection still uses that connection, so
 another statement on it closes the stream. Reading through a cursor would lift

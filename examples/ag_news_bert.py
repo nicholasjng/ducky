@@ -13,10 +13,10 @@
 # ///
 """Fine-tune a small BERT on AG News from token IDs streamed by ducky.
 
-    uv run examples/text_classification.py prepare
-    uv run examples/text_classification.py loader --loader ducky --workers 4
-    uv run examples/text_classification.py loader --loader hf-batched --workers 4
-    uv run examples/text_classification.py train --steps 500
+    uv run examples/ag_news_bert.py prepare
+    uv run examples/ag_news_bert.py loader --loader ducky --workers 4
+    uv run examples/ag_news_bert.py loader --loader hf-batched --workers 4
+    uv run examples/ag_news_bert.py train --steps 500
 
 ``prepare`` downloads AG News (120k train, 7.6k test headlines), tokenizes it once and
 writes the token IDs as Parquet shards.

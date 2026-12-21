@@ -26,7 +26,7 @@ The two libraries split the work where each is strong:
 A row-level Grain source (one ``__getitem__`` per row) would be the wrong shape for DuckDB:
 a point query costs tens of microseconds before it reads anything.
 
-Run with ``uv run examples/grain_jax.py``, and ``--rows``/``--shards`` to scale.
+Run with ``uv run examples/grain_parquet_mlp.py``, and ``--rows``/``--shards`` to scale.
 """
 
 from __future__ import annotations

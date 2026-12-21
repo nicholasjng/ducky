@@ -110,10 +110,16 @@ The following examples run with `--backend jax` or `--backend mlx`.
 
 | Example | Shows |
 |---|---|
-| [titanic_jax.py](examples/titanic_jax.py) | Logistic regression on a CSV file read over HTTP. |
+| [titanic_logistic.py](examples/titanic_logistic.py) | Logistic regression on a CSV file read over HTTP. |
 | [tabular_mlp.py](examples/tabular_mlp.py) | An MLP on millions of generated rows, with features, standardization and a three-way split compiled into one query. |
-| [linear_algebra.py](examples/linear_algebra.py) | Ridge regression and PCA, where DuckDB reduces the rows to a small matrix and projects them in SQL. |
-| [text_lm.py](examples/text_lm.py) | A character-level transformer: tokenization and training windows in SQL, and nearest-neighbour search over embeddings stored as `FLOAT[d]`. |
+| [ridge_pca.py](examples/ridge_pca.py) | Ridge regression and PCA, where DuckDB reduces the rows to a small matrix and projects them in SQL. |
+| [character_transformer.py](examples/character_transformer.py) | A character-level transformer: tokenization and training windows in SQL, and nearest-neighbour search over embeddings stored as `FLOAT[d]`. |
+
+For larger datasets, [AG News](examples/ag_news_bert.py) fine-tunes BERT from tokenized
+Parquet shards and [Grain](examples/grain_parquet_mlp.py) schedules parallel shard reads
+for a JAX MLP. The [taxi comparison](examples/run_taxi_vs_duckdb.py) holds out later
+trips and assumes a known destination zone at pickup. See the [training benchmarks](benchmarks/README.md)
+for repeatable loader timings.
 
 ## Streaming
 
