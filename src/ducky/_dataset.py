@@ -534,20 +534,17 @@ def _train_filter(ranges: list[tuple[str, int, int]], bucket: str) -> str | None
     return f"{bucket} >= {lo} AND {bucket} < {hi}"
 
 
-def _resolve_categories(
+def _fit_categories(
     con: Connection,
     from_clause: str,
     ctes: str,
     train: str | None,
     fields: dict[str, Field],
-) -> tuple[dict[str, Field], dict[str, list[Any]]]:
-    """Replace category fields by vectors of their codes, and find their categories.
-
-    ``ctes`` define a table ``raw`` of the source's rows, of which ``train`` selects the train fold.
-    """
+) -> dict[str, tuple[list[Any], list[str] | None]]:
+    """Return Python values and their DuckDB spellings. None denotes native ENUM order."""
     wanted = {name: spec for name, spec in fields.items() if isinstance(spec, Category)}
     if not wanted:
-        return fields, {}
+        return {}
     probe = con.sql(
         f"SELECT {', '.join(s.expr for s in wanted.values())} FROM {from_clause} LIMIT 0"
     )
@@ -605,7 +602,6 @@ def _resolve_categories(
                 )
             found[name] = values[2 * i], values[2 * i + 1]
 
-    resolved = dict(fields)
     for name, spec in wanted.items():
         largest = 2 ** (int(spec.dtype[1:]) - 1) - 1
         if len(found[name][0]) - 1 > largest:
@@ -613,16 +609,62 @@ def _resolve_categories(
                 f"category field {name!r} has {len(found[name][0])} categories, more than "
                 f"{spec.dtype} codes can number; use a wider dtype"
             )
-        labels = found[name][1]
-        if labels is None:
-            codes = f"coalesce(enum_code({spec.expr}), -1)"
-        else:
-            enum = ", ".join(_quote_literal(label) for label in labels)
-            codes = (
-                f"coalesce(enum_code(TRY_CAST(CAST({spec.expr} AS VARCHAR) AS ENUM({enum}))), -1)"
-            )
-        resolved[name] = Vector(expr=codes, dtype=spec.dtype)
-    return resolved, {name: found[name][0] for name in wanted}
+    return found
+
+
+def _encode_category(spec: Category, labels: list[str] | None) -> Vector:
+    if labels is None:
+        codes = f"coalesce(enum_code({spec.expr}), -1)"
+    else:
+        enum = ", ".join(_quote_literal(label) for label in labels)
+        codes = f"coalesce(enum_code(TRY_CAST(CAST({spec.expr} AS VARCHAR) AS ENUM({enum}))), -1)"
+    return Vector(expr=codes, dtype=spec.dtype)
+
+
+def _resolve_categories(
+    con: Connection,
+    from_clause: str,
+    ctes: str,
+    train: str | None,
+    fields: dict[str, Field],
+) -> tuple[dict[str, Field], dict[str, list[Any]]]:
+    found = _fit_categories(con, from_clause, ctes, train, fields)
+    resolved = dict(fields)
+    for name, (_, labels) in found.items():
+        spec = fields[name]
+        assert isinstance(spec, Category)
+        resolved[name] = _encode_category(spec, labels)
+    return resolved, {name: values for name, (values, _) in found.items()}
+
+
+def _fit_statistics(
+    con: Connection, ctes: str, train: str | None, fields: dict[str, Field]
+) -> dict[str, tuple[float, float]]:
+    """Fit all standardized columns in one aggregate over the training rows."""
+    wanted = [
+        (alias, spec.expr) for alias, _, spec in _iter_field_columns(fields) if spec.standardize
+    ]
+    if not wanted:
+        return {}
+    if train is None:
+        raise ValueError("standardize=True requires a fold named 'train'")
+    aggregates = ", ".join(f"avg({expr}), stddev_pop({expr})" for _, expr in wanted)
+    row = con.sql(f"{ctes} SELECT count(*), {aggregates} FROM raw WHERE {train}").fetchone()
+    assert row is not None
+    if row[0] == 0:
+        raise ValueError("standardize=True requires at least one row in the 'train' fold")
+    stats = {}
+    for i, (name, _) in enumerate(wanted):
+        mean, std = row[1 + 2 * i : 3 + 2 * i]
+        if mean is None or std is None:
+            raise ValueError(f"cannot standardize {name!r}: no non-NULL training values")
+        stats[name] = (float(mean), float(std))
+    return stats
+
+
+def _standardize(expr: str, mean: str, std: str) -> str:
+    # Constant features use unit scale.
+    return f"(({expr}) - {mean}) / coalesce(nullif({std}, 0), 1)"
 
 
 def _select_item(alias: str, spec: Column, mean: str | None = None, std: str | None = None) -> str:
@@ -630,9 +672,7 @@ def _select_item(alias: str, spec: Column, mean: str | None = None, std: str | N
     assert not isinstance(spec, Category), "resolved by _resolve_categories"
     expr = spec.expr
     if mean is not None and std is not None:
-        # A constant column (std = 0) yields 0, sklearn's StandardScaler convention.
-        # Dividing by zero would give NULL, which surfaces as garbage in the dense arrays.
-        expr = f"({expr} - {mean}) / coalesce(nullif({std}, 0), 1)"
+        expr = _standardize(expr, mean, std)
     sql_type = _DUCKDB_DTYPES[spec.dtype]
     if isinstance(spec, Tensor):
         sql_type += "".join(f"[{d}]" for d in spec.shape)
