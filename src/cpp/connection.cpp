@@ -1,5 +1,6 @@
 #include "connection.hpp"
 
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -268,8 +269,9 @@ bool caches_statement(DUCKDB_V2_STATEMENT_TYPE type) {
 
 }  // namespace
 
-Connection::Connection(std::shared_ptr<DuckDBHandle> handle) : handle_(std::move(handle)) {
-    handle_->state->connection_opened();
+Connection::Connection(std::shared_ptr<DuckDBHandle> handle)
+    : owner_(nb::cast(handle)), handle_(handle) {
+    handle->state->connection_opened();
     profile_sink_ = nb::none();
 }
 
@@ -348,14 +350,15 @@ Connection::Connection(const std::string& database, nb::object config) {
     install_arrow_replacement_scan(handle->connection_v2, handle->state->arrow_registry());
     // A new connection has no transaction open, so every later transaction sees the function.
     handle->state->ensure_arrow_scan_function(handle->connection_v2);
-    handle_ = std::move(handle);
-    handle_->state->connection_opened();
+    owner_ = nb::cast(handle);
+    handle_ = handle;
+    handle->state->connection_opened();
     profile_sink_ = nb::none();
 }
 
 std::shared_ptr<DuckDBHandle> Connection::handle() const {
     nb::ft_lock_guard lock(handle_mu_);
-    return handle_;
+    return handle_.lock();
 }
 
 std::shared_ptr<DuckDBHandle> Connection::open_handle() const {
@@ -495,10 +498,13 @@ bool Connection::closed() const {
 Connection::~Connection() { close(); }
 
 void Connection::close() {
+    nb::object owner;
     std::shared_ptr<DuckDBHandle> handle;
     {
         nb::ft_lock_guard lock(handle_mu_);
-        handle = std::move(handle_);
+        handle = handle_.lock();
+        handle_.reset();
+        owner = std::move(owner_);
     }
     // A query on another thread holds its own handle reference, so the connection outlives it.
     // It is interrupted, so that it ends soon. A streaming result that is only being read is not:
@@ -517,38 +523,14 @@ void Connection::close() {
 
 int Connection::gc_traverse(visitproc visit, void* arg) const {
     Py_VISIT(profile_sink_.ptr());
-    // The database owns its functions' callables.
-    // Only a sole owner of the database owns them, and only then can gc_clear free them by closing.
-    // The same goes for its Arrow sources, which other connections to it would report as well.
-    if (owns_database_alone()) {
-        for (const nb::object& obj : handle_->state->py_refs()) Py_VISIT(obj.ptr());
-        int result = handle_->state->arrow_registry()->visit_unlocked([&](PyObject* obj) {
-            Py_VISIT(obj);
-            return 0;
-        });
-        if (result != 0) return result;
-    }
+    Py_VISIT(owner_.ptr());
+    // A Python wrapper reports its own edge. An unexposed execute() result
+    // belongs to the connection alone, so report its reference here.
+    if (last_result_ && last_result_.use_count() == 1) return last_result_->gc_traverse(visit, arg);
     return 0;
 }
 
-// The result of the last execute() shares the database too.
-// The Connection owns that reference, so it must not count as an outside owner.
-bool Connection::owns_database_alone() const {
-    if (!handle_) return false;
-    int64_t owned = 1 + (last_result_ && last_result_.use_count() == 1 ? 1 : 0);
-    // The object cache holds the state's other reference.
-    // A third is another connection to the database, or one of its results.
-    return handle_.use_count() == owned && handle_->state.use_count() == 2;
-}
-
-void Connection::gc_clear() {
-    if (owns_database_alone()) {
-        // Closing drops the database, and with it the callables it owns.
-        close();
-        return;
-    }
-    profile_sink_ = nb::none();
-}
+void Connection::gc_clear() { close(); }
 
 // Writes don't flush: DuckDB re-binds cached plans on base tables to the new data and statistics.
 // Statements that caches_statement rejects (settings, schema and extension changes) do.

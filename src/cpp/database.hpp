@@ -88,7 +88,13 @@ class DatabaseState : public std::enable_shared_from_this<DatabaseState> {
     }
 
     // For gc_traverse only, since GC holds the GIL or stops all threads.
-    const std::vector<nb::object>& py_refs() const { return py_refs_; }
+    int gc_traverse(visitproc visit, void* arg) const {
+        for (const nb::object& obj : py_refs_) Py_VISIT(obj.ptr());
+        return arrow_registry_->visit_unlocked([&](PyObject* obj) {
+            Py_VISIT(obj);
+            return 0;
+        });
+    }
 
     // Every registration of a function or an Arrow source invalidates the plans made before it.
     // A plan binds a function's callbacks and a source's schema, and DuckDB keeps a plan whose
@@ -135,7 +141,7 @@ inline void Kept::drop() {
 // `instance` is shared by a connection and its cursors: v2 creates a connection from an
 // instance handle and gives none back from a connection.
 // `connection` bridges the v2 connection to v1 for the functions v2 lacks.
-struct DuckDBHandle {
+struct DuckDBHandle : std::enable_shared_from_this<DuckDBHandle> {
     std::shared_ptr<V2Instance> instance;
     duckdb_v2_connection_handle connection_v2 = nullptr;
     duckdb_connection connection = nullptr;  // borrowed from connection_v2
@@ -144,6 +150,14 @@ struct DuckDBHandle {
     // Queries being run to their result, which close() interrupts.
     // A streaming result that is being read is not one of them: it outlives close().
     std::atomic<int64_t> running{0};
+
+    // A single Python wrapper owns the handle for the connection and all its results.
+    // Extra native owners (chunks, active queries, prepared plans) keep it rooted.
+    // The second state reference is DuckDB's object cache.
+    int gc_traverse(visitproc visit, void* arg) const {
+        if (weak_from_this().use_count() != 1 || state.use_count() != 2) return 0;
+        return state->gc_traverse(visit, arg);
+    }
 
     DuckDBHandle() = default;
     DuckDBHandle(const DuckDBHandle&) = delete;

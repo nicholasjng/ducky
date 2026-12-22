@@ -1,6 +1,7 @@
 #include "result.hpp"
 
 #include <datetime.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -648,7 +649,7 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline,
 }
 
 Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
-    : handle_(std::move(handle)) {
+    : owner_(nb::cast(handle)), handle_(handle.get()) {
     // PyDateTimeAPI is static per translation unit, and the *_to_py helpers use it unchecked.
     if (!PyDateTimeAPI) PyDateTime_IMPORT;
     duckdb_v2_result_handle result = execution.result_.get();
@@ -714,13 +715,18 @@ Result::Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle)
     }
 }
 
+int Result::gc_traverse(visitproc visit, void* arg) const {
+    Py_VISIT(owner_.ptr());
+    return 0;
+}
+
 Result::~Result() {
     release_chunk();
     for (duckdb_data_chunk& chunk : buffered_) duckdb_destroy_data_chunk(&chunk);
     for (duckdb_logical_type& logical : column_types_) {
         if (logical) duckdb_destroy_logical_type(&logical);
     }
-    // What came from the database goes before handle_, which may be its last owner.
+    // What came from the database goes before owner_, which may be its last owner.
     taken_.reset();
     schema_v2_.reset();
     stream_.reset();
@@ -971,7 +977,8 @@ nb::object Result::fetch_chunk() {
     duckdb_data_chunk chunk = take_chunk_locked();
     if (!chunk) return nb::none();
     // The Python wrapper owns the allocated Chunk.
-    return nb::cast(new Chunk(chunk, schema_, handle_), nb::rv_policy::take_ownership);
+    return nb::cast(new Chunk(chunk, schema_, handle_->shared_from_this()),
+                    nb::rv_policy::take_ownership);
 }
 
 }  // namespace ducky

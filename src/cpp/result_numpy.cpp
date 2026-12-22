@@ -173,8 +173,8 @@ nb::object Result::fetch_numpy_chunk(bool fill_nulls) {
     }
     if (!chunk) return nb::none();
     // Column views keep their owning Chunk alive.
-    nb::object chunk_obj =
-        nb::cast(new Chunk(chunk, schema_, handle_), nb::rv_policy::take_ownership);
+    nb::object chunk_obj = nb::cast(new Chunk(chunk, schema_, handle_->shared_from_this()),
+                                    nb::rv_policy::take_ownership);
     Chunk& c = nb::cast<Chunk&>(chunk_obj);
     nb::dict out;
     const std::vector<std::string>& names = schema_->names;

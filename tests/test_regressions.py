@@ -1157,3 +1157,52 @@ def test_time_offset_must_be_representable(con, sign):
     delta = datetime.timedelta(seconds=sign * 57599)
     value = datetime.time(12, tzinfo=datetime.timezone(delta))
     assert con.execute("SELECT ?", [value]).fetchitem().utcoffset() == delta
+
+
+@pytest.mark.parametrize("close", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_callback_cycle_through_results(close, streaming):
+    class Holder:
+        con: ducky.Connection
+        first: ducky.Result
+        second: ducky.Result
+
+    def make():
+        holder = Holder()
+        con = ducky.connect()
+        holder.con = con
+        con.create_table_function(
+            "one", lambda: iter([(int(holder is not None),)]), [], {"x": "INTEGER"}
+        )
+        con.execute("SELECT 1")
+        holder.first = con.sql("FROM one()")
+        holder.second = con.sql("SELECT 2", streaming=streaming)
+        if close:
+            con.close()
+        return weakref.ref(holder)
+
+    ref = make()
+    gc.collect()
+    assert ref() is None
+
+
+def test_live_result_protects_callback_after_close():
+    class Holder:
+        result: ducky.Result
+
+    def make():
+        holder = Holder()
+        with ducky.connect() as con:
+            con.create_table_function(
+                "one", lambda: iter([(int(holder is not None),)]), [], {"x": "INTEGER"}
+            )
+            holder.result = con.sql("SELECT 1")
+            return weakref.ref(holder), con.sql("FROM one()", streaming=True)
+
+    ref, result = make()
+    gc.collect()
+    assert ref() is not None
+    assert result.fetchitem() == 1
+    del result
+    gc.collect()
+    assert ref() is None

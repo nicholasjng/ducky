@@ -94,7 +94,6 @@ class Connection {
 
     int gc_traverse(visitproc visit, void* arg) const;
     void gc_clear();
-    bool owns_database_alone() const;
 
    private:
     std::shared_ptr<Result> run(const std::string& query, nb::object parameters, bool streaming);
@@ -135,7 +134,8 @@ class Connection {
     // Never held across DuckDB calls, so close() cannot wait on a query.
     // Read handle_ only through handle() and open_handle().
     mutable nb::ft_mutex handle_mu_;
-    std::shared_ptr<DuckDBHandle> handle_;
+    nb::object owner_;
+    std::weak_ptr<DuckDBHandle> handle_;
     std::shared_ptr<Result> last_result_;
     // The database's plan generation the cached statements were planned at.
     uint64_t statement_cache_generation_ = 0;
