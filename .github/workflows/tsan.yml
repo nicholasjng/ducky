@@ -36,7 +36,7 @@ jobs:
             libbz2-dev libffi-dev libgdbm-dev liblzma-dev libncursesw5-dev \
             libreadline-dev libsqlite3-dev libssl-dev libz-dev uuid-dev
 
-      # No --with-pydebug: its cp315td ABI has no wheels for the dev group's
+      # No --with-pydebug: its cp315td ABI has no wheels for the test group's
       # NumPy, torch and JAX.
       - name: Build free-threaded TSAN CPython
         env:
@@ -63,7 +63,7 @@ jobs:
         run: |
           DUCKY_TSAN=1 uv sync --frozen \
             --python "$CPYTHON_PREFIX/bin/python3" \
-            --group dev \
+            --group test \
             --no-install-package polars --no-install-package polars-runtime-32 \
             --reinstall-package=ducky
 
