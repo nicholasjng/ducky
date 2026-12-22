@@ -51,7 +51,8 @@ async def _drive(pending: PendingResult) -> Result:
                 return pending.materialize()
             if state == PendingState.ERROR:
                 raise Error(pending.error())
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, Exception):
+        # Tracebacks can retain a failed pending query after the lease ends.
         # Drain off the event loop: it waits for the workers to stop.
         # Shielded, so a repeated cancellation can't abandon it half-way.
         cleanup = asyncio.create_task(asyncio.to_thread(pending.drain))

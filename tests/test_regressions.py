@@ -1206,3 +1206,38 @@ def test_live_result_protects_callback_after_close():
     del result
     gc.collect()
     assert ref() is None
+
+
+@pytest.mark.parametrize("kind", ["appender", "drain", "materialize"])
+def test_consumed_handles_release_database(kind):
+    def make():
+        con = ducky.connect()
+
+        def identity(x):
+            return x
+
+        con.create_function("kept", identity, ["INTEGER"], "INTEGER")
+        ref = weakref.ref(identity)
+        if kind == "appender":
+            con.execute("CREATE TABLE t(x INTEGER)")
+            with con.appender("t") as app:
+                app.append_row(1)
+            assert app.columns == ["x"]
+            return app, ref
+        pending = con.make_pending("SELECT 1; SELECT 2")
+        if kind == "drain":
+            pending.drain()
+        else:
+            assert pending.materialize().fetchitem() == 2
+        return pending, ref
+
+    retained, callback = make()
+    gc.collect()
+    assert callback() is None
+    assert retained is not None
+
+
+def test_pending_keeps_temporary_connection_alive():
+    pending = ducky.connect().make_pending("SELECT 1; SELECT 42")
+    gc.collect()
+    assert pending.materialize().fetchitem() == 42
