@@ -44,6 +44,7 @@ from ._profile import (
 )
 from ._progress import progress_bar
 from ._stream import Shuffle, Stream, shuffle, stream
+from ._temporal import TemporalSplit, temporal_split, walk_forward
 from ._typing import DuckDBConfig
 
 
@@ -93,6 +94,7 @@ __all__ = [
     "Split",
     "Stream",
     "Target",
+    "TemporalSplit",
     "Tensor",
     "Vector",
     "__duckdb_version__",
@@ -112,8 +114,10 @@ __all__ = [
     "split",
     "stream",
     "target",
+    "temporal_split",
     "tensor",
     "vector",
+    "walk_forward",
 ]
 
 __version__ = "0.1.0"

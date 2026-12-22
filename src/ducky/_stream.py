@@ -21,6 +21,7 @@ from ._dataset import (
     Field,
     Matrix,
     Split,
+    SplitSpec,
     Target,
     _bucket_expr,
     _check_columns,
@@ -32,7 +33,9 @@ from ._dataset import (
     _resolve_categories,
     _row_id_expr,
     _select_item,
+    _temporal_rows,
 )
+from ._temporal import TemporalSplit
 
 if TYPE_CHECKING:
     import jax
@@ -303,7 +306,7 @@ class Stream[ArrayT: AbstractArray]:
         *,
         batch_size: int,
         fold: str,
-        split: Split | None,
+        split: SplitSpec | None,
         key: str | None,
         drop_nulls: list[str] | None,
         shuffle: Shuffle | None,
@@ -320,7 +323,7 @@ class Stream[ArrayT: AbstractArray]:
         self.field_specs = field_specs
         self.batch_size = batch_size
         self.fold = fold
-        if split is not None and split.ranked:
+        if isinstance(split, Split) and split.ranked:
             raise ValueError(
                 "stream() cannot rank rows for split(group=..., stratify=...); "
                 "use dataset(), or assign folds in a column and filter on it"
@@ -339,7 +342,12 @@ class Stream[ArrayT: AbstractArray]:
         self._con = con
         self._database: tuple[int, Connection] | None = None
         self._columns = _check_columns(field_specs)
-        ranges = _fold_ranges(split.fractions) if split is not None else [("train", 0, _N_BUCKETS)]
+        if isinstance(split, TemporalSplit):
+            ranges = split._ranges()
+        else:
+            ranges = (
+                _fold_ranges(split.fractions) if split is not None else [("train", 0, _N_BUCKETS)]
+            )
         self._ranges = {name: (lo, hi) for name, lo, hi in ranges}
         if fold not in self._ranges:
             raise ValueError(f"unknown fold {fold!r}; folds: {list(self._ranges)}")
@@ -426,6 +434,11 @@ class Stream[ArrayT: AbstractArray]:
 
     def _from(self, from_clause: str) -> str:
         """CTEs numbering the rows of ``from_clause`` and assigning their folds."""
+        if isinstance(self.split, TemporalSplit):
+            rows = _temporal_rows(
+                from_clause, self.drop_nulls, self.split, self.key, "_ducky_bucket"
+            )
+            return f"WITH raw AS ({rows})"
         numbered = (
             f"SELECT *, {_row_id_expr(self.key)} AS _ducky_row "
             f"FROM {from_clause}{_null_filter(self.drop_nulls)}"
@@ -503,7 +516,11 @@ class Stream[ArrayT: AbstractArray]:
         for alias, _, spec in self._columns:
             mean, std = self._stats.get(alias, (None, None))
             items.append(_select_item(alias, spec, mean, std))
-        order = ""
+        order = (
+            " ORDER BY raw._ducky_time, raw._ducky_row"
+            if isinstance(self.split, TemporalSplit)
+            else ""
+        )
         if self.shuffle is not None and self.shuffle.buffer is None:
             order = f" ORDER BY hash(_ducky_row, {self.shuffle.seed}, {epoch})"
         return (
@@ -560,7 +577,7 @@ def stream(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     fold: str = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     drop_nulls: list[str] | None = ...,
     shuffle: Shuffle | None = ...,
@@ -582,7 +599,7 @@ def stream(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     fold: str = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     drop_nulls: list[str] | None = ...,
     shuffle: Shuffle | None = ...,
@@ -604,7 +621,7 @@ def stream(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     fold: str = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     drop_nulls: list[str] | None = ...,
     shuffle: Shuffle | None = ...,
@@ -626,7 +643,7 @@ def stream(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     fold: str = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     drop_nulls: list[str] | None = ...,
     shuffle: Shuffle | None = ...,
@@ -648,7 +665,7 @@ def stream(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     fold: str = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     drop_nulls: list[str] | None = ...,
     shuffle: Shuffle | None = ...,
@@ -669,7 +686,7 @@ def stream(
     columns: dict[str, Feature] | None = None,
     target: Target | None = None,
     fold: str = "train",
-    split: Split | None = None,
+    split: SplitSpec | None = None,
     key: str | None = None,
     drop_nulls: list[str] | None = None,
     shuffle: Shuffle | None = None,

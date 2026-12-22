@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, cast, overload
 
 from ._core import Connection, connect
+from ._temporal import TemporalSplit
 
 if TYPE_CHECKING:
     import jax
@@ -171,6 +172,9 @@ class Split:
     def ranked(self) -> bool:
         """Whether folds come from ranking rather than from each row's own hash."""
         return self.group is not None or self.stratify is not None
+
+
+type SplitSpec = Split | TemporalSplit
 
 
 def feature(expr: str, *, dtype: DTypeLike = "f32", standardize: bool = False) -> Feature:
@@ -700,10 +704,30 @@ def _check_columns(fields: dict[str, Field]) -> list[tuple[str, str, Column]]:
     return columns
 
 
+def _temporal_rows(
+    source_sql: str,
+    drop_nulls: list[str] | None,
+    split: TemporalSplit,
+    key: str | None,
+    bucket: str,
+) -> str:
+    # Evaluate the time expression in the source scope, before feature aliases
+    # or training aggregates can shadow it. Exclude gap rows before projection.
+    numbered = (
+        f"SELECT ({split.order_by}) AS _ducky_time, {_row_id_expr(key)} AS _ducky_row, "
+        f"* FROM {source_sql}{_null_filter(drop_nulls)}"
+    )
+    assigned = f"SELECT {split._bucket_sql()} AS {bucket}, * FROM ({numbered})"
+    return f"SELECT * FROM ({assigned}) WHERE {bucket} IS NOT NULL"
+
+
 def _raw_sql(
-    source: str, drop_nulls: list[str] | None, split_spec: Split | None, key: str | None
+    source: str, drop_nulls: list[str] | None, split_spec: SplitSpec | None, key: str | None
 ) -> tuple[str, list[tuple[str, int, int]]]:
     """SQL for the source's rows with their fold ``_bucket``, and the folds' ranges."""
+    if isinstance(split_spec, TemporalSplit):
+        rows = _temporal_rows(_quote_literal(source), drop_nulls, split_spec, key, "_bucket")
+        return rows, split_spec._ranges()
     if split_spec is not None:
         ranges = _fold_ranges(split_spec.fractions)
         bucket_expr = _bucket_expr(_row_id_expr(key), split_spec)
@@ -721,7 +745,7 @@ def _compile_sql(
     source: str,
     fields: dict[str, Field],
     drop_nulls: list[str] | None,
-    split_spec: Split | None,
+    split_spec: SplitSpec | None,
     key: str | None = None,
 ) -> tuple[str, list[tuple[str, int, int]]]:
     """Compile fields, filtering, splitting, and standardization into SQL."""
@@ -762,6 +786,8 @@ def _compile_sql(
     select_items.append("CAST(_bucket AS BIGINT) AS _bucket")
 
     sql = f"{ctes} SELECT {', '.join(select_items)} FROM {from_outer}"
+    if isinstance(split_spec, TemporalSplit):
+        sql += " ORDER BY raw._ducky_time, raw._ducky_row"
     return sql, ranges
 
 
@@ -793,7 +819,7 @@ def dataset(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     drop_nulls: list[str] | None = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     con: Connection | None = ...,
     backend: Literal["numpy"] = ...,
@@ -807,7 +833,7 @@ def dataset(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     drop_nulls: list[str] | None = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     con: Connection | None = ...,
     backend: Literal["jax"],
@@ -821,7 +847,7 @@ def dataset(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     drop_nulls: list[str] | None = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     con: Connection | None = ...,
     backend: Literal["torch"],
@@ -835,7 +861,7 @@ def dataset(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     drop_nulls: list[str] | None = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     con: Connection | None = ...,
     backend: Literal["mlx"],
@@ -849,7 +875,7 @@ def dataset(
     columns: dict[str, Feature] | None = ...,
     target: Target | None = ...,
     drop_nulls: list[str] | None = ...,
-    split: Split | None = ...,
+    split: SplitSpec | None = ...,
     key: str | None = ...,
     con: Connection | None = ...,
     backend: str,
@@ -862,7 +888,7 @@ def dataset(
     columns: dict[str, Feature] | None = None,
     target: Target | None = None,
     drop_nulls: list[str] | None = None,
-    split: Split | None = None,
+    split: SplitSpec | None = None,
     key: str | None = None,
     con: Connection | None = None,
     backend: str = "numpy",
