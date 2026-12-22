@@ -19,41 +19,78 @@ SHORTAGE_COST = 3
 SURPLUS_COST = 1
 
 
-def prepare() -> list[dict[str, np.ndarray]]:
+def create_features(con: ducky.Connection) -> None:
     # Compute windows before splitting so January can use the preceding December.
     # Row offsets represent months because this series has no missing months.
-    with ducky.connect() as con:
-        con.execute(
-            """
-            CREATE TEMP TABLE demand AS
-            SELECT round((time - 1949) * 12)::BIGINT AS m, value::DOUBLE AS y
-            FROM read_csv_auto(?)
-            """,
-            [str(DATA)],
-        )
-        if con.sql("""
-            SELECT count(*), count(DISTINCT m), min(m), max(m), countif(y > 0)
-            FROM demand
-        """).fetchone() != (144, 144, 0, 143, 144):
-            raise ValueError("Expected one positive observation per month from 1949 to 1960")
+    con.execute(
+        """
+        CREATE TEMP TABLE demand AS
+        SELECT round((time - 1949) * 12)::BIGINT AS m, value::DOUBLE AS y
+        FROM read_csv_auto(?)
+        """,
+        [str(DATA)],
+    )
+    if con.sql("""
+        SELECT count(*), count(DISTINCT m), min(m), max(m), countif(y > 0)
+        FROM demand
+    """).fetchone() != (144, 144, 0, 143, 144):
+        raise ValueError("Expected one positive observation per month from 1949 to 1960")
 
-        return con.sql("""
-            WITH seasonal AS (
-                SELECT m, y, lag(y, 12) OVER (ORDER BY m) AS last_year
-                FROM demand
-            ), growth AS (
-                SELECT *, ln(y / last_year) AS target FROM seasonal
-            )
-            SELECT 1949 + m // 12 AS yr, m, y, last_year, target,
-                   lag(target) OVER (ORDER BY m) AS recent,
-                   avg(target) OVER (ORDER BY m ROWS BETWEEN 3 PRECEDING AND 1 PRECEDING)
-                       AS quarter,
-                   avg(target) OVER (ORDER BY m ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING)
-                       AS year_mean
-            FROM growth
-            QUALIFY m >= 24
-            ORDER BY m
-        """).to_numpy_folds("yr", [1951, 1957, 1959, 1961], {"X": FEATURES})
+    con.execute("""
+        CREATE TEMP TABLE observations AS
+        WITH seasonal AS (
+            SELECT m, y, lag(y, 12) OVER (ORDER BY m) AS last_year
+            FROM demand
+        ), growth AS (
+            SELECT *, ln(y / last_year) AS target FROM seasonal
+        )
+        SELECT 1949 + m // 12 AS yr, m, y, last_year, target,
+               lag(target) OVER (ORDER BY m) AS recent,
+               avg(target) OVER (ORDER BY m ROWS BETWEEN 3 PRECEDING AND 1 PRECEDING)
+                   AS quarter,
+               avg(target) OVER (ORDER BY m ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING)
+                   AS year_mean
+        FROM growth
+        QUALIFY m >= 24
+        ORDER BY m
+    """)
+
+
+def prepare() -> list[dict[str, np.ndarray]]:
+    with ducky.connect() as con:
+        create_features(con)
+        return con.sql("FROM observations ORDER BY m").to_numpy_folds(
+            "yr", [1951, 1957, 1959, 1961], {"X": FEATURES}
+        )
+
+
+def backtest() -> float:
+    """Refit both the scaler and the regression before each 1959-60 forecast."""
+    spec = ducky.pipeline(
+        fields={
+            "X": ducky.matrix(
+                {f: ducky.feature(f, dtype="f64", standardize=True) for f in FEATURES}
+            ),
+            "target": ducky.vector("target", dtype="f64"),
+            "last_year": ducky.vector("last_year", dtype="f64"),
+            "y": ducky.vector("y", dtype="f64"),
+        }
+    )
+    errors = []
+    with ducky.connect() as con:
+        create_features(con)
+        # 24 months of lag history, then 8 years of initial training.
+        for window in ducky.walk_forward(order_by="m", start=24, stop=144, train=96, validation=1):
+            fitted = spec.fit("observations", split=window, con=con)
+            rows = fitted.dataset("observations", split=window, con=con)
+            train, val = rows["train"], rows["val"]
+            # With centered features the intercept is the mean training growth.
+            intercept = train["target"].mean()
+            weights = np.linalg.lstsq(train["X"], train["target"] - intercept, rcond=None)[0]
+            growth = intercept + val["X"] @ weights
+            predicted = val["last_year"] * np.exp(growth)
+            errors.append(abs(val["y"][0] - predicted[0]))
+    return float(np.mean(errors))
 
 
 def main() -> None:
@@ -82,6 +119,7 @@ def main() -> None:
         ("Regression", predicted),
     ]:
         print(f"{name:20} MAE {np.abs(actual - estimate).mean():.2f}")
+    print(f"{'Monthly refit':20} MAE {backtest():.2f}")
     print(f"Capacity multiplier from 1957-58: {factor:.3f}")
     for name, capacity in [
         ("Point forecast", predicted),
