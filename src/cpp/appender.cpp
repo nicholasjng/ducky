@@ -694,6 +694,7 @@ void Appender::append_column_slices(const std::vector<idx_t>& present,
     // duckdb_data_chunk_reset restores capacity and all-valid masks.
     duckdb_data_chunk chunk =
         duckdb_create_data_chunk(types.data(), static_cast<idx_t>(types.size()));
+    if (!chunk) throw DuckyError("ducky: could not allocate an appender chunk");
     for (int64_t offset = 0; offset < n_rows; offset += static_cast<int64_t>(vec_size)) {
         idx_t this_n = std::min(vec_size, static_cast<idx_t>(n_rows - offset));
 

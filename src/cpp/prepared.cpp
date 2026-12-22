@@ -287,8 +287,9 @@ std::vector<std::pair<std::string, std::string>> V2Prepared::columns() const {
         err.check(duckdb_v2_schema_get_field(schema.get(), i, &name, &length, &type, err.out()));
         // Named as result columns are, by their v1 type.
         duckdb_logical_type logical = duckdb_v2_logical_type_to_v1(type);
-        out.emplace_back(std::string(name, length), duckdb_type_name(duckdb_get_type_id(logical)));
+        const auto id = duckdb_get_type_id(logical);
         duckdb_destroy_logical_type(&logical);
+        out.emplace_back(std::string(name, length), duckdb_type_name(id));
     }
     return out;
 }
