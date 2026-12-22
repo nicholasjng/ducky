@@ -76,14 +76,29 @@ NumpyColumnPlan plan_column(duckdb_type tid, duckdb_logical_type logical, const 
     }
 }
 
+// DuckDB stores 64 validity bits per word. Sparse NULLs in wide tensors
+// otherwise force a scalar check for every element, even in all-valid runs.
+idx_t next_null(uint64_t* validity, idx_t row, idx_t count) {
+    while (row < count) {
+        if (validity[row / 64] == std::numeric_limits<uint64_t>::max()) {
+            row += 64 - row % 64;
+        } else if (!duckdb_validity_row_is_valid(validity, row)) {
+            return row;
+        } else {
+            ++row;
+        }
+    }
+    return count;
+}
+
 // NULLs become NaN in FLOAT and DOUBLE columns.
 // Other dtypes have no missing value, so NULLs raise rather than surface the slot's stale bytes.
 // Each NULL covers `span` values of `dst`.
 void fill_numpy_nulls(char* dst, uint64_t* validity, idx_t count, size_t span,
                       const NumpyColumnPlan& plan, const std::string& name) {
     if (!validity) return;
-    for (idx_t r = 0; r < count; ++r) {
-        if (duckdb_validity_row_is_valid(validity, r)) continue;
+    for (idx_t r = next_null(validity, 0, count); r < count;
+         r = next_null(validity, r + 1, count)) {
         if (plan.type == DUCKDB_TYPE_DOUBLE) {
             std::fill_n(reinterpret_cast<double*>(dst) + r * span, span,
                         std::numeric_limits<double>::quiet_NaN());
@@ -120,9 +135,7 @@ bool has_nulls(duckdb_vector v, idx_t count, const ArrayLayout& array) {
     idx_t entries = count;
     for (size_t level = 0;; ++level) {
         if (uint64_t* validity = duckdb_vector_get_validity(v)) {
-            for (idx_t r = 0; r < entries; ++r) {
-                if (!duckdb_validity_row_is_valid(validity, r)) return true;
-            }
+            if (next_null(validity, 0, entries) < entries) return true;
         }
         if (level == array.dims.size()) return false;
         entries *= array.dims[level];

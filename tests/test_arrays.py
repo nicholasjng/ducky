@@ -304,3 +304,18 @@ def test_fold_rejects_noninteger_before_read(con):
     with pytest.raises(ducky.Error, match="integer"):
         rows.to_numpy_folds("k", [0, 2])
     assert rows.fetchone() == (1.5,)
+
+
+def test_nested_nulls_across_validity_words(con):
+    sql = """
+        SELECT CASE WHEN i = 64 THEN NULL ELSE
+            [list_transform(range(65), lambda j: IF(i=0 AND j IN (0,63,64), NULL, j)),
+             IF(i=65, NULL, range(65))] END::FLOAT[65][2] AS x
+        FROM range(66) t(i) ORDER BY i
+    """
+    expected = np.tile(np.arange(65, dtype=np.float32), (66, 2, 1))
+    expected[0, 0, [0, 63, 64]] = np.nan
+    expected[64] = np.nan
+    expected[65, 1] = np.nan
+    np.testing.assert_equal(con.sql(sql).to_numpy()["x"], expected)
+    np.testing.assert_equal(con.sql(sql).fetch_numpy_chunk(fill_nulls=True)["x"], expected)
