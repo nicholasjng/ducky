@@ -159,3 +159,19 @@ mew compare --metric real_time /tmp/before.jsonl /tmp/after.jsonl
 The lifetime cases use a single DuckDB thread and a warm connection. Pending
 results are driven synchronously to exclude event loop scheduling. The shared
 engine cases use default thread settings.
+
+## Tensor extraction and sequence windows
+
+```sh
+mew run benchmarks/bench_windows.py --random-interleaving --repetitions 5 -o /tmp/windows.jsonl
+# Peak RSS in a fresh process for each case. Repeat three times.
+for kind in tokens series; do
+    for path in sql slices views packed; do
+        python benchmarks/bench_windows.py "$kind" "$path"
+    done
+done
+```
+
+Use `-t extraction` or `-t windows` to isolate the suites. The standalone
+command prints workload, path, output bytes and peak RSS in platform units
+(bytes on macOS, KiB on Linux). See [method and results](../notes/windows.md).
