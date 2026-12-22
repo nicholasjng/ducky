@@ -199,6 +199,7 @@ def test_unknown_backend_rejected(csv_path):
 
 @pytest.mark.parametrize("backend", ["numpy", "jax", "torch", "mlx"])
 def test_dtype_objects_match_dtype_names(csv_path, backend):
+    dtypes: dict[str, ducky.DTypeLike]
     if backend == "numpy":
         dtypes = {"i32": np.int32, "f64": np.dtype("float64"), "u8": np.uint8, "bool": np.bool}
     elif backend == "jax":
@@ -235,7 +236,7 @@ def test_dtype_names_and_builtins():
     assert ducky.Tensor("x", (2,), dtype="int8").dtype == "i8"  # direct construction too
     for bad in ["f16", "float16", np.float16, np.complex64, object]:
         with pytest.raises(ValueError, match="unknown dtype"):
-            ducky.feature("x", dtype=bad)
+            ducky.feature("x", dtype=bad)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="signed integer dtype"):
         ducky.category("x", dtype=np.uint8)
 

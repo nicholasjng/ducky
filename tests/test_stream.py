@@ -285,6 +285,7 @@ def test_backends(parquet_path, backend):
 def test_dataloader_workers_shard_automatically(parquet_path):
     torch = pytest.importorskip("torch")
     stream = ducky.stream(parquet_path, fields=FIELDS, batch_size=500, backend="torch")
+    assert isinstance(stream, torch.utils.data.IterableDataset)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=2)
     got = np.concatenate([b["X"][:, 0].numpy() for b in loader])
     np.testing.assert_array_equal(np.sort(got), np.arange(N))

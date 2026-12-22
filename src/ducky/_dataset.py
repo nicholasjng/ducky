@@ -16,8 +16,18 @@ if TYPE_CHECKING:
     import torch
 
 
-type DTypeLike = str | type | np.dtype[Any] | torch.dtype | mx.Dtype
-"""A dtype name such as ``"f32"`` or ``"float32"``, or a NumPy, JAX, torch or MLX dtype."""
+class _HasDType(Protocol):
+    """JAX scalar types such as ``jnp.float32``, which its stubs don't declare as types."""
+
+    @property
+    def dtype(self) -> np.dtype[Any]: ...
+
+
+type DTypeLike = type[np.generic | int | float] | np.dtype[Any] | _HasDType | torch.dtype | mx.Dtype
+"""A NumPy, JAX, torch or MLX dtype, or the builtin ``bool``, ``int`` or ``float``.
+
+Parameters that take one also take a dtype name such as ``"f32"`` or ``"float32"``.
+"""
 
 _DUCKDB_DTYPES: dict[str, str] = {
     "f32": "FLOAT",
@@ -47,7 +57,7 @@ _DTYPE_ALIASES: dict[str, str] = {
 _BUILTIN_DTYPES: dict[type, str] = {bool: "bool", int: "i64", float: "f64"}
 
 
-def _canonical_dtype(dtype: DTypeLike) -> str:
+def _canonical_dtype(dtype: str | DTypeLike) -> str:
     """Return the short name (``"f32"``, ``"i64"``, ...) of a dtype or dtype name."""
     if isinstance(dtype, str):
         name = dtype
@@ -177,22 +187,22 @@ class Split:
 type SplitSpec = Split | TemporalSplit
 
 
-def feature(expr: str, *, dtype: DTypeLike = "f32", standardize: bool = False) -> Feature:
+def feature(expr: str, *, dtype: str | DTypeLike = "f32", standardize: bool = False) -> Feature:
     """Shorthand for :class:`Feature`."""
     return Feature(expr=expr, dtype=_canonical_dtype(dtype), standardize=standardize)
 
 
-def target(expr: str, *, dtype: DTypeLike = "f32") -> Target:
+def target(expr: str, *, dtype: str | DTypeLike = "f32") -> Target:
     """Shorthand for :class:`Target`."""
     return Target(expr=expr, dtype=_canonical_dtype(dtype))
 
 
-def vector(expr: str, *, dtype: DTypeLike = "f32", standardize: bool = False) -> Vector:
+def vector(expr: str, *, dtype: str | DTypeLike = "f32", standardize: bool = False) -> Vector:
     """Shorthand for :class:`Vector`."""
     return Vector(expr=expr, dtype=_canonical_dtype(dtype), standardize=standardize)
 
 
-def tensor(expr: str, shape: int | tuple[int, ...], *, dtype: DTypeLike = "f32") -> Tensor:
+def tensor(expr: str, shape: int | tuple[int, ...], *, dtype: str | DTypeLike = "f32") -> Tensor:
     """Shorthand for :class:`Tensor`.
 
     An int ``shape`` is a 1-D embedding size.
@@ -207,7 +217,7 @@ _CODE_DTYPES = ("i8", "i16", "i32", "i64")
 
 
 def category(
-    expr: str, categories: Iterable[Any] | None = None, *, dtype: DTypeLike = "i64"
+    expr: str, categories: Iterable[Any] | None = None, *, dtype: str | DTypeLike = "i64"
 ) -> Category:
     """Shorthand for :class:`Category`.
 
