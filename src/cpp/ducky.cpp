@@ -445,11 +445,12 @@ void bind_connection_queries(nb::class_<Connection>& cls) {
             "Execute asynchronously and return a Result without setting current_result.")
         .def(
             "asql",
-            [](nb::object self, const std::string& query, bool streaming) {
-                return aio().attr("asql")(self, query, streaming);
+            [](nb::object self, const std::string& query, bool streaming, nb::object parameters) {
+                return aio().attr("aexecute")(self, query, parameters, streaming);
             },
-            "query"_a, "streaming"_a = false,
-            nb::sig("def asql(self, query: str, streaming: bool = False) "
+            "query"_a, "streaming"_a = false, nb::kw_only(), "parameters"_a = nb::none(),
+            nb::sig("def asql(self, query: str, streaming: bool = False, *, parameters: list | "
+                    "tuple | dict[str, typing.Any] | None = None) "
                     "-> collections.abc.Coroutine[typing.Any, typing.Any, Result]"),
             "Async variant of :meth:`sql`. See :meth:`aexecute`.")
         .def("make_pending", &Connection::make_pending, "query"_a, "parameters"_a = nb::none(),

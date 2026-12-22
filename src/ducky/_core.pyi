@@ -387,7 +387,13 @@ class Connection:
         Execute asynchronously and return a Result without setting current_result.
         """
 
-    def asql(self, query: str, streaming: bool = False) -> Coroutine[Any, Any, Result]:
+    def asql(
+        self,
+        query: str,
+        streaming: bool = False,
+        *,
+        parameters: list | tuple | dict[str, Any] | None = None,
+    ) -> Coroutine[Any, Any, Result]:
         """Async variant of :meth:`sql`. See :meth:`aexecute`."""
 
     def make_pending(

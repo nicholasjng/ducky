@@ -61,6 +61,8 @@ class StatementIterator {
     V2StatementIterator statements_;
 };
 
+V2Result start_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
+                         const std::string& prefix = "");
 void run_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
                    const std::string& prefix = "");
 

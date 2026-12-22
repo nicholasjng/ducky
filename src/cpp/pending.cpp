@@ -10,12 +10,14 @@ namespace ducky {
 
 PendingResult::PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle,
                              std::string query, std::unique_ptr<V2Prepared> stmt,
-                             std::unique_ptr<Execution> execution, bool streaming)
+                             std::unique_ptr<Execution> execution, bool streaming,
+                             std::unique_ptr<PendingScript> script)
     : connection_(connection),
       handle_(std::move(handle)),
       running_(std::make_unique<RunningQuery>(*handle_)),
       query_(std::move(query)),
       streaming_(streaming),
+      script_(std::move(script)),
       stmt_(std::move(stmt)),
       execution_(std::move(execution)) {}
 
@@ -26,15 +28,41 @@ PendingResult::~PendingResult() {
     }
 }
 
+void PendingResult::advance_script() {
+    // A close between statements has no active query to interrupt.
+    if (connection_.closed()) throw DuckyError("ducky: connection is closed");
+    auto con = handle_->connection_v2;
+    auto current = std::move(script_->next);
+    script_->next = script_->statements.next();
+    if (cancelled_.load()) throw DuckyError(kInterrupted);
+    if (script_->next) {
+        execution_ = std::make_unique<Execution>(start_statement(con, current.get()),
+                                                 /*streaming=*/false, /*discard=*/true);
+    } else {
+        stmt_ = std::make_unique<V2Prepared>(con, std::move(current));
+        if (cancelled_.load()) throw DuckyError(kInterrupted);
+        nb::gil_scoped_acquire gil;
+        execution_ = std::make_unique<Execution>(execute_prepared(con, *stmt_, script_->parameters),
+                                                 streaming_);
+    }
+}
+
 PendingState PendingResult::run_locked(std::chrono::steady_clock::time_point deadline) {
     if (!execution_) throw DuckyError("ducky: pending result already consumed");
     if (!error_.empty()) return PendingState::ERROR;
     try {
-        return execution_->run(deadline, &cancelled_) ? PendingState::READY
-                                                      : PendingState::NOT_READY;
+        if (!execution_->run(deadline, &cancelled_)) return PendingState::NOT_READY;
+        if (!script_ || !script_->next) return PendingState::READY;
+        advance_script();
+        return PendingState::NOT_READY;
     } catch (const DuckyError& e) {
         error_ = e.what();
         return PendingState::ERROR;
+    } catch (...) {
+        // Python parameter conversion can raise after the prefix has finished.
+        // Never expose that discarded result if a caller retries materialize().
+        error_ = "ducky: pending execution failed";
+        throw;
     }
 }
 
@@ -76,7 +104,8 @@ std::shared_ptr<Result> PendingResult::materialize() {
         // As a query run by execute(): the statement returns to the cache, and the sink sees a
         // profile. Both are the Connection's, whose other methods hold its critical section.
         nb::ft_object_guard guard(nb::find(connection_));
-        connection_.finish_statement(query_, std::move(stmt_), handle_->connection_v2, streaming_);
+        connection_.finish_statement(query_, script_ ? nullptr : std::move(stmt_),
+                                     handle_->connection_v2, streaming_);
     }
     return std::make_shared<Result>(*execution, handle_);
 }
