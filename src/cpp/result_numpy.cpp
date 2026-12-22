@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "chunk.hpp"
@@ -283,8 +284,20 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
         return static_cast<idx_t>(it->second);
     };
     idx_t bucket_column = index_of(bucket);
-    if (types_[bucket_column] != DUCKDB_TYPE_BIGINT) {
-        throw DuckyError("ducky: to_numpy_folds: column '" + bucket + "' must be BIGINT");
+    const auto key_type = types_[bucket_column];
+    switch (key_type) {
+        case DUCKDB_TYPE_TINYINT:
+        case DUCKDB_TYPE_SMALLINT:
+        case DUCKDB_TYPE_INTEGER:
+        case DUCKDB_TYPE_BIGINT:
+        case DUCKDB_TYPE_UTINYINT:
+        case DUCKDB_TYPE_USMALLINT:
+        case DUCKDB_TYPE_UINTEGER:
+        case DUCKDB_TYPE_UBIGINT:
+            break;
+        default:
+            throw DuckyError("ducky: to_numpy_folds: column '" + bucket +
+                             "' must be an integer of up to 64 bits");
     }
     std::vector<NumpyColumnPlan> plans(column_count_);
     for (idx_t c = 0; c < column_count_; ++c) {
@@ -361,21 +374,58 @@ nb::object Result::to_numpy_folds(const std::string& bucket, std::vector<int64_t
             idx_t rows = duckdb_data_chunk_get_size(chunk.chunk);
             if (rows == 0) continue;
             duckdb_vector key_vector = duckdb_data_chunk_get_vector(chunk.chunk, bucket_column);
-            const int64_t* keys = static_cast<const int64_t*>(duckdb_vector_get_data(key_vector));
+            const void* data = duckdb_vector_get_data(key_vector);
             uint64_t* key_validity = duckdb_vector_get_validity(key_vector);
             fold_of.assign(rows, -1);
             position.assign(rows, 0);
             touched.clear();
             int32_t whole = -1;
-            for (idx_t r = 0; r < rows; ++r) {
-                if (key_validity && !duckdb_validity_row_is_valid(key_validity, r)) continue;
-                if (keys[r] < bounds.front() || keys[r] >= bounds.back()) continue;
-                auto hi = std::upper_bound(bounds.begin() + 1, bounds.end(), keys[r]);
-                size_t k = static_cast<size_t>(hi - bounds.begin() - 1);
-                if (counts[k] == 0) touched.push_back(k);
-                fold_of[r] = static_cast<int32_t>(k);
-                position[r] = static_cast<uint32_t>(counts[k]++);
-                if (counts[k] == rows) whole = fold_of[r];
+            auto route = [&](auto sample) {
+                using T = decltype(sample);
+                auto keys = static_cast<const T*>(data);
+                for (idx_t r = 0; r < rows; ++r) {
+                    if (key_validity && !duckdb_validity_row_is_valid(key_validity, r)) continue;
+                    // UBIGINT values above INT64_MAX are outside every signed range.
+                    if constexpr (std::is_same_v<T, uint64_t>) {
+                        if (keys[r] > INT64_MAX) continue;
+                    }
+                    int64_t key = static_cast<int64_t>(keys[r]);
+                    if (key < bounds.front() || key >= bounds.back()) continue;
+                    auto hi = std::upper_bound(bounds.begin() + 1, bounds.end(), key);
+                    size_t k = static_cast<size_t>(hi - bounds.begin() - 1);
+                    if (counts[k] == 0) touched.push_back(k);
+                    fold_of[r] = static_cast<int32_t>(k);
+                    position[r] = static_cast<uint32_t>(counts[k]++);
+                    if (counts[k] == rows) whole = fold_of[r];
+                }
+            };
+            switch (key_type) {
+                case DUCKDB_TYPE_TINYINT:
+                    route(int8_t{});
+                    break;
+                case DUCKDB_TYPE_SMALLINT:
+                    route(int16_t{});
+                    break;
+                case DUCKDB_TYPE_INTEGER:
+                    route(int32_t{});
+                    break;
+                case DUCKDB_TYPE_BIGINT:
+                    route(int64_t{});
+                    break;
+                case DUCKDB_TYPE_UTINYINT:
+                    route(uint8_t{});
+                    break;
+                case DUCKDB_TYPE_USMALLINT:
+                    route(uint16_t{});
+                    break;
+                case DUCKDB_TYPE_UINTEGER:
+                    route(uint32_t{});
+                    break;
+                case DUCKDB_TYPE_UBIGINT:
+                    route(uint64_t{});
+                    break;
+                default:
+                    break;
             }
             if (touched.empty()) continue;
             for (size_t o = 0; o < outputs.size(); ++o) {

@@ -113,7 +113,7 @@ class Result:
     ) -> list[dict[str, numpy.ndarray]]:
         """
         Drain into one dict of arrays per range ``bounds[k] <= bucket < bounds[k + 1]`` of the
-        BIGINT column ``bucket``. ``groups`` stacks columns of one type into matrices.
+        integer column ``bucket``. ``groups`` stacks columns of one type into matrices.
         """
 
     def to_numpy(self, columns: Iterable[str] | None = None) -> dict[str, numpy.ndarray]:
