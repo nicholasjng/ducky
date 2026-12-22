@@ -71,6 +71,28 @@ separately when the next statement needs syntax from that extension.
 `prepare()`, `executemany()`, `aexecute()` and direct `con.arrow()` calls take
 one statement. To convert a script's final result, use `con.sql(script).arrow()`.
 
+### Fixed-size arrays from Python
+
+Table functions can yield lists, tuples or NumPy arrays for DuckDB `ARRAY`
+columns. Each dimension must match its declared width. Use `None` for a
+missing array or element.
+
+```python
+def samples():
+    yield ([0.25, 0.75], (1, 2, 3))
+    yield ([0.50, 0.50], (4, 5, 6))
+
+con.create_table_function(
+    "samples", samples, parameters=[], columns={"embedding": "FLOAT[2]", "tokens": "INTEGER[3]"}
+)
+batch = con.sql("FROM samples()").to_numpy()
+assert batch["embedding"].shape == (2, 2)
+```
+
+For nested arrays the outermost dimension comes last in SQL. A `FLOAT[3][2]`
+value has two rows of three floats. The generator converts elements one at a
+time, so use a columnar source for large arrays already held in memory.
+
 ## Filesystems
 
 `register_filesystem` serves an [fsspec](https://filesystem-spec.readthedocs.io)

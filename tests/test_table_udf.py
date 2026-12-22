@@ -231,3 +231,36 @@ def test_prepared_statement_calls_the_factory_per_execution(con):
     assert stmt.execute().fetchall() == [(6,)]
     assert stmt.execute().fetchall() == [(6,)]
     assert calls == [4, 4]
+
+
+def test_array_embeddings_across_chunks(con):
+    import numpy as np
+
+    def embeddings():
+        for i in range(5000):
+            yield np.array([i, -i], dtype=np.float32), (i, i + 1)
+
+    con.create_table_function("embeddings", embeddings, [], {"x": "FLOAT[2]", "ids": "INTEGER[2]"})
+    arrays = con.sql("FROM embeddings()").to_numpy()
+    i = np.arange(5000)
+    np.testing.assert_array_equal(arrays["x"], np.column_stack((i, -i)))
+    np.testing.assert_array_equal(arrays["ids"], np.column_stack((i, i + 1)))
+
+
+def test_nested_array_nulls(con):
+    rows = [(None,), ([[1, None], None],), ([[2, 3], [4, 5]],)]
+    con.create_table_function("pairs", lambda: iter(rows), [], {"x": "INTEGER[2][2]"})
+    assert con.sql("FROM pairs()").fetchall() == rows
+
+
+@pytest.mark.parametrize("bad", [[1], [1, 2, 3], "12", 1])
+def test_array_width_checked(con, bad):
+    con.create_table_function("pairs", lambda: iter([(bad,)]), [], {"x": "INTEGER[2]"})
+    with pytest.raises(ducky.Error, match="ARRAY of length 2"):
+        con.sql("FROM pairs()")
+
+
+def test_array_element_range_checked(con):
+    con.create_table_function("pairs", lambda: iter([([1, 256],)]), [], {"x": "UTINYINT[2]"})
+    with pytest.raises(ducky.Error, match="out of range"):
+        con.sql("FROM pairs()")
