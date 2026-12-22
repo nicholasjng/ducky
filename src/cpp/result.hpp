@@ -116,6 +116,7 @@ class Result {
     // `handle` keeps the database alive.
     Result(Execution& execution, std::shared_ptr<DuckDBHandle> handle);
     ~Result();
+    int gc_traverse(visitproc visit, void* arg) const;
 
     Result(const Result&) = delete;
     Result& operator=(const Result&) = delete;
@@ -187,7 +188,8 @@ class Result {
     std::string error_;
     // NumPy output is a dict by column name.
     void require_distinct_names() const;
-    std::shared_ptr<DuckDBHandle> handle_;
+    nb::object owner_;
+    DuckDBHandle* handle_;  // borrowed from owner_
     idx_t column_count_ = 0;
     int64_t rows_changed_ = 0;
     // Shared with every Chunk this Result spawns, so it is never mutated after construction.

@@ -140,11 +140,11 @@ void def_conversions(Cls& cls, Src src) {
         "Return selected columns as MLX arrays.");
 }
 
-// Let Python collect cycles through sinks and registered Arrow sources.
-int connection_tp_traverse(PyObject* self, visitproc visit, void* arg) {
+template <typename T>
+int gc_traverse(PyObject* self, visitproc visit, void* arg) {
     Py_VISIT(Py_TYPE(self));
     if (!nb::inst_ready(self)) return 0;
-    return nb::inst_ptr<Connection>(self)->gc_traverse(visit, arg);
+    return nb::inst_ptr<T>(self)->gc_traverse(visit, arg);
 }
 
 int connection_tp_clear(PyObject* self) {
@@ -153,7 +153,7 @@ int connection_tp_clear(PyObject* self) {
 }
 
 PyType_Slot connection_slots[] = {
-    {Py_tp_traverse, reinterpret_cast<void*>(connection_tp_traverse)},
+    {Py_tp_traverse, reinterpret_cast<void*>(gc_traverse<Connection>)},
     {Py_tp_clear, reinterpret_cast<void*>(connection_tp_clear)},
     {0, nullptr},
 };
@@ -201,8 +201,21 @@ void bind_chunk(nb::module_& m) {
             "Return a numeric or temporal column, or a fixed-size ARRAY of one, as an MLX array.");
 }
 
+// Python containers in a callback cycle can clear their references to the result.
+// The result itself must keep its database alive until its chunks have been freed.
+PyType_Slot result_slots[] = {
+    {Py_tp_traverse, reinterpret_cast<void*>(gc_traverse<Result>)},
+    {0, nullptr},
+};
+
+PyType_Slot handle_slots[] = {
+    {Py_tp_traverse, reinterpret_cast<void*>(gc_traverse<DuckDBHandle>)},
+    {0, nullptr},
+};
+
 void bind_result(nb::module_& m) {
-    nb::class_<Result> result_cls(m, "Result",
+    nb::class_<DuckDBHandle>(m, "_DatabaseHandle", nb::type_slots(handle_slots));
+    nb::class_<Result> result_cls(m, "Result", nb::type_slots(result_slots),
                                   "A query result. Iterate or call ``fetch*`` to pull rows.");
     result_cls.def_prop_ro("columns", &Result::column_names, "Column names.")
         .def_prop_ro("types", &Result::column_types, "Column type names.")
