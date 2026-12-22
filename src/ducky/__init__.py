@@ -46,6 +46,7 @@ from ._progress import progress_bar
 from ._stream import Shuffle, Stream, shuffle, stream
 from ._temporal import TemporalSplit, temporal_split, walk_forward
 from ._typing import DuckDBConfig
+from ._windows import window_batches
 
 
 def connect(
@@ -118,6 +119,7 @@ __all__ = [
     "tensor",
     "vector",
     "walk_forward",
+    "window_batches",
 ]
 
 __version__ = "0.1.0"

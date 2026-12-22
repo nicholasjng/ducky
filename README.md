@@ -270,6 +270,32 @@ for window in ducky.walk_forward(
   assumes the previous outcome is available at prediction time. For a single
   forecast covering all 30 days, avoid lags that need outcomes from those days.
 
+### Sequence windows
+
+For a resident shard, order by sequence and position, then batch complete
+windows. Use a unique position within each sequence. This example assumes a
+training-only table with consecutive positions and non-null integer IDs.
+
+```python
+data = con.sql("SELECT doc, token FROM tokens ORDER BY doc, pos").to_numpy()
+for batch in ducky.window_batches(
+    data["token"], groups=data["doc"], length=129, stride=128, batch_size=256
+):
+    inputs, targets = batch[:, :-1], batch[:, 1:]
+```
+
+Each change in group restarts the stride. Adjacent windows share one token
+so each next-token target appears once within the covered prefix. Short tails
+are dropped and the last batch can be smaller. Batches own independent,
+writable data. The source and group boundary index stay in memory.
+
+For a series shaped `(time, features)`, use `length=65, stride=4` for 64
+observations and a one-step target. Split by fold and break groups at time
+gaps before windowing. Each call starts fresh, so arbitrary DuckDB chunk
+boundaries can lose windows. Use complete sequences or carry tails explicitly.
+
+See the [window benchmarks](notes/windows.md) for when to precompute arrays.
+
 ### Examples
 
 [Train a tiny language model with Ducky](notes/language-model-plan.md) walks through
