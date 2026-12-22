@@ -609,13 +609,31 @@ void Connection::statement_cache_clear() {
 }
 
 Connection::StatementLease::StatementLease(Connection& con, duckdb_v2_connection_handle connection,
-                                           const std::string& query)
+                                           const std::string& query, bool allow_script)
     : con_(con), query_(query) {
     stmt_ = con_.statement_cache_checkout(query);
-    if (!stmt_) stmt_ = std::make_unique<V2Prepared>(connection, query);
+    if (stmt_) return;
+    StatementIterator statements(connection, query);
+    if (!allow_script) {
+        stmt_ = std::make_unique<V2Prepared>(connection, statements.single());
+        return;
+    }
+    auto current = statements.first();
+    while (auto next = statements.next()) {
+        // A prefix can change the catalog or session even when a later statement fails.
+        if (!script_) con_.statement_cache_clear();
+        script_ = true;
+        run_statement(connection, current.get());
+        if (PyErr_CheckSignals() != 0) throw nb::python_error();
+        current = std::move(next);
+    }
+    stmt_ = std::make_unique<V2Prepared>(connection, std::move(current));
 }
 
-void Connection::StatementLease::retire() { con_.statement_cache_retire(query_, std::move(stmt_)); }
+void Connection::StatementLease::retire() {
+    // Reusing just the last plan would skip the prefix on subsequent calls.
+    if (!script_) con_.statement_cache_retire(query_, std::move(stmt_));
+}
 
 std::shared_ptr<Result> Connection::run(const std::string& query, nb::object parameters,
                                         bool streaming) {
@@ -624,7 +642,7 @@ std::shared_ptr<Result> Connection::run(const std::string& query, nb::object par
     duckdb_v2_connection_handle con = handle->connection_v2;
 
     RunningQuery running(*handle);
-    StatementLease stmt(*this, con, query);
+    StatementLease stmt(*this, con, query, /*allow_script=*/true);
     Execution execution(execute_prepared(con, stmt.get(), parameters), streaming);
     drive(con, execution);
     stmt.retire();

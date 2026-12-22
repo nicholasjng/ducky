@@ -387,7 +387,8 @@ void bind_connection_queries(nb::class_<Connection>& cls) {
             "streaming"_a = false, nb::rv_policy::reference,
             nb::sig("def execute(self, query: str, parameters: list | tuple | "
                     "dict[str, typing.Any] | None = None, streaming: bool = False) -> Connection"),
-            "Execute one statement and retain its result for fetch methods. Streaming results are\n"
+            "Run SQL and retain the final result. Parameters bind only to the last statement.\n"
+            "Earlier statements run under the current transaction mode. Streaming results are\n"
             "single-pass. Returns ``self``.",
             nb::lock_self())
         .def("executemany", &Connection::executemany, "query"_a, "parameters"_a,
@@ -396,19 +397,24 @@ void bind_connection_queries(nb::class_<Connection>& cls) {
              "Run once per parameter set and discard the results.", nb::lock_self())
         .def(
             "sql",
-            [](Connection& self, const std::string& query, bool streaming) {
-                return self.sql(query, nb::none(), streaming);
+            [](Connection& self, const std::string& query, bool streaming, nb::object parameters) {
+                return self.sql(query, parameters, streaming);
             },
-            "query"_a, "streaming"_a = false,
-            nb::sig("def sql(self, query: str, streaming: bool = False) -> Result"),
-            "Run a query and return its result directly.", nb::lock_self())
+            "query"_a, "streaming"_a = false, nb::kw_only(), "parameters"_a = nb::none(),
+            nb::sig(
+                "def sql(self, query: str, streaming: bool = False, *, parameters: list | tuple | "
+                "dict[str, typing.Any] | None = None) -> Result"),
+            "Run SQL and return the final result. Parameters bind only to the last statement.",
+            nb::lock_self())
         .def(
             "query",
-            [](Connection& self, const std::string& query, bool streaming) {
-                return self.sql(query, nb::none(), streaming);
+            [](Connection& self, const std::string& query, bool streaming, nb::object parameters) {
+                return self.sql(query, parameters, streaming);
             },
-            "query"_a, "streaming"_a = false,
-            nb::sig("def query(self, query: str, streaming: bool = False) -> Result"),
+            "query"_a, "streaming"_a = false, nb::kw_only(), "parameters"_a = nb::none(),
+            nb::sig("def query(self, query: str, streaming: bool = False, *, parameters: list | "
+                    "tuple | "
+                    "dict[str, typing.Any] | None = None) -> Result"),
             "Alias for :meth:`sql`.", nb::lock_self())
         .def("_query", &Connection::sql, "query"_a, "parameters"_a = nb::none(),
              "streaming"_a = false,

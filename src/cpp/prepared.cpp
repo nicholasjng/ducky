@@ -15,31 +15,32 @@
 
 namespace ducky {
 
+StatementIterator::StatementIterator(duckdb_v2_connection_handle con, const std::string& sql) {
+    V2Error err;
+    err.check(duckdb_v2_parse_sql(con, sql.data(), sql.size(), /*apply_invalidation_policy=*/true,
+                                  statements_.out(), err.out()));
+}
+
+V2SqlStatement StatementIterator::next() {
+    V2Error err;
+    V2SqlStatement stmt;
+    err.check(duckdb_v2_statement_iterator_next(statements_.get(), stmt.out(), err.out()));
+    return stmt;
+}
+
+V2SqlStatement StatementIterator::first() {
+    auto stmt = next();
+    if (!stmt) throw DuckyError("ducky: no statement to execute");
+    return stmt;
+}
+
+V2SqlStatement StatementIterator::single() {
+    auto stmt = first();
+    if (next()) throw DuckyError("ducky: expected one statement, got several");
+    return stmt;
+}
+
 namespace {
-
-class ParsedStatement {
-   public:
-    ParsedStatement(duckdb_v2_connection_handle con, const std::string& query) {
-        V2Error err;
-        V2StatementIterator statements;
-        err.check(duckdb_v2_parse_sql(con, query.data(), query.size(),
-                                      /*apply_invalidation_policy=*/true, statements.out(),
-                                      err.out()));
-        err.check(duckdb_v2_statement_iterator_next(statements.get(), stmt_.out(), err.out()));
-        if (!stmt_) throw DuckyError("ducky: no statement to execute");
-        V2SqlStatement extra;
-        DUCKDB_V2_ERROR code =
-            duckdb_v2_statement_iterator_next(statements.get(), extra.out(), err.out());
-        // Several statements are the error to report, even if the second failed to parse.
-        if (extra) throw DuckyError("ducky: expected one statement, got several");
-        err.check(code);
-    }
-
-    duckdb_v2_sql_statement_handle get() const { return stmt_.get(); }
-
-   private:
-    V2SqlStatement stmt_;
-};
 
 DUCKDB_V2_ERROR drain(V2Result result, duckdb_v2_error_info_handle* err) {
     idx_t rows_changed = 0;
@@ -150,15 +151,20 @@ void drive(duckdb_v2_connection_handle con, Execution& execution) {
 // Raises DuckDB's message after `prefix`.
 void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
                    const std::string& prefix) {
-    ParsedStatement stmt(con, sql);
+    auto stmt = StatementIterator(con, sql).single();
+    run_statement(con, stmt.get(), prefix);
+}
+
+void run_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
+                   const std::string& prefix) {
     V2Error err;
     V2Result result;
     DUCKDB_V2_ERROR code;
     {
         // Takes the client context lock, which another query may hold while it waits for the GIL.
         ScopedGilRelease release;
-        code = duckdb_v2_statement_execute(con, stmt.get(), nullptr, nullptr, nullptr, 0,
-                                           result.out(), err.out());
+        code = duckdb_v2_statement_execute(con, stmt, nullptr, nullptr, nullptr, 0, result.out(),
+                                           err.out());
     }
     if (code == DUCKDB_V2_ERROR_NONE) code = drain(std::move(result), err.out());
     err.check(code, prefix);
@@ -201,8 +207,10 @@ void executemany_loop(duckdb_v2_connection_handle con, const V2Prepared& stmt, n
     }
 }
 
-V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query) {
-    ParsedStatement parsed(con, query);
+V2Prepared::V2Prepared(duckdb_v2_connection_handle con, const std::string& query)
+    : V2Prepared(con, StatementIterator(con, query).single()) {}
+
+V2Prepared::V2Prepared(duckdb_v2_connection_handle con, V2SqlStatement parsed) {
     V2Error err;
     err.check(duckdb_v2_sql_statement_get_type(parsed.get(), &type_, err.out()));
     DUCKDB_V2_ERROR code;
