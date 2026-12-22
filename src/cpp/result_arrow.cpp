@@ -52,9 +52,11 @@ struct FastBatch {
     FastBatch& operator=(const FastBatch&) = delete;
 
     void* alloc(size_t bytes) {
-        void* p = std::malloc(bytes);
+        // Grow the owner list before allocating so a vector exception cannot leak p.
+        allocations.push_back(nullptr);
+        void*& p = allocations.back();
+        p = std::malloc(bytes);
         if (!p) throw std::bad_alloc();
-        allocations.push_back(p);
         return p;
     }
 };
@@ -285,20 +287,20 @@ nb::object Result::arrow_c_stream(nb::object self, bool allow_fast) {
         fast &= widths[c] != 0;
     }
 
-    auto* stream = static_cast<ArrowArrayStream*>(calloc(1, sizeof(ArrowArrayStream)));
-    if (!stream) throw std::bad_alloc();
-    auto* state = new ArrowStreamState{};
+    auto state = std::make_unique<ArrowStreamState>();
     state->owner = self;
     state->result = this;
     state->exporter = std::move(exporter);
     state->fast = fast;
     state->done = false;
     state->widths = std::move(widths);
+    auto* stream = static_cast<ArrowArrayStream*>(calloc(1, sizeof(ArrowArrayStream)));
+    if (!stream) throw std::bad_alloc();
     stream->get_schema = stream_get_schema;
     stream->get_next = stream_get_next;
     stream->get_last_error = stream_get_last_error;
     stream->release = stream_release;
-    stream->private_data = state;
+    stream->private_data = state.release();
 
     PyObject* capsule = PyCapsule_New(stream, "arrow_array_stream", stream_capsule_destructor);
     if (!capsule) {

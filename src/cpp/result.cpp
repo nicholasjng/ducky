@@ -494,10 +494,7 @@ CellDecoder::CellDecoder(duckdb_logical_type logical) : type(duckdb_get_type_id(
             uint32_t n = duckdb_enum_dictionary_size(logical);
             enum_values.reserve(n);
             for (uint32_t i = 0; i < n; ++i) {
-                char* value = duckdb_enum_dictionary_value(logical, i);
-                nb::str out(value);
-                duckdb_free(value);
-                enum_values.push_back(std::move(out));
+                enum_values.push_back(take_duckdb_string(duckdb_enum_dictionary_value(logical, i)));
             }
             break;
         }
@@ -511,10 +508,7 @@ CellDecoder::CellDecoder(duckdb_logical_type logical) : type(duckdb_get_type_id(
         case DUCKDB_TYPE_STRUCT: {
             idx_t n = duckdb_struct_type_child_count(logical);
             for (idx_t i = 0; i < n; ++i) {
-                char* name = duckdb_struct_type_child_name(logical, i);
-                nb::str out(name);
-                duckdb_free(name);
-                names.push_back(std::move(out));
+                names.push_back(take_duckdb_string(duckdb_struct_type_child_name(logical, i)));
                 add_child(duckdb_struct_type_child_type(logical, i));
             }
             break;
@@ -546,6 +540,7 @@ TakenRows::TakenRows(V2Collection collection, std::vector<duckdb_logical_type>& 
                                                                         worker_.out(), err.out()),
               failed);
     scratch_ = duckdb_create_data_chunk(types.data(), static_cast<idx_t>(types.size()));
+    if (!scratch_) throw DuckyError("ducky: could not allocate a result scan chunk");
 }
 
 TakenRows::~TakenRows() { duckdb_destroy_data_chunk(&scratch_); }
@@ -621,12 +616,14 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline,
         DUCKDB_V2_RESULT_STEP_STATUS status;
         err.check(duckdb_v2_result_step(result_.get(), &chunk, &status, err.out()));
         switch (status) {
-            case DUCKDB_V2_RESULT_STEP_STATUS_CHUNK:
-                if (discard_)
-                    duckdb_v2_data_chunk_destroy(&chunk);
-                else
+            case DUCKDB_V2_RESULT_STEP_STATUS_CHUNK: {
+                V2DataChunk owned(chunk);
+                if (!discard_) {
                     chunks_.push_back(duckdb_v2_data_chunk_get_v1(chunk));
+                    owned.release();  // the v1 handle now owns the same chunk
+                }
                 break;
+            }
             case DUCKDB_V2_RESULT_STEP_STATUS_FINISHED:
                 settled_ = finished_ = true;
                 break;
@@ -792,6 +789,8 @@ duckdb_data_chunk Result::next_query_chunk_locked() {
 duckdb_data_chunk Result::copy_rows(duckdb_data_chunk chunk, idx_t offset, idx_t count) {
     idx_t end = offset + count;
     duckdb_data_chunk out = duckdb_create_data_chunk(column_types_.data(), column_count_);
+    if (!out) throw DuckyError("ducky: could not allocate a result chunk");
+    BorrowedChunk guard(out, /*owned=*/true);
     duckdb_selection_vector sel = nullptr;
     for (idx_t c = 0; c < column_count_; ++c) {
         duckdb_vector source = duckdb_data_chunk_get_vector(chunk, c);
@@ -816,6 +815,7 @@ duckdb_data_chunk Result::copy_rows(duckdb_data_chunk chunk, idx_t offset, idx_t
     }
     if (sel) duckdb_destroy_selection_vector(sel);
     duckdb_data_chunk_set_size(out, count);
+    guard.owned = false;
     return out;
 }
 

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <initializer_list>
+#include <memory>
 #include <utility>
 
 #include "ducky.hpp"
@@ -191,6 +192,12 @@ std::optional<ArrayLayout> array_layout(duckdb_logical_type logical) {
     return out;
 }
 
+nb::str take_duckdb_string(char* value) {
+    if (!value) throw DuckyError("ducky: missing string in type metadata");
+    std::unique_ptr<char, decltype(&duckdb_free)> owner(value, duckdb_free);
+    return nb::str(value);
+}
+
 nb::list enum_categories(duckdb_logical_type logical, const std::string& name) {
     duckdb_type tid = duckdb_get_type_id(logical);
     if (tid != DUCKDB_TYPE_ENUM) {
@@ -200,10 +207,7 @@ nb::list enum_categories(duckdb_logical_type logical, const std::string& name) {
     nb::list out;
     uint32_t n = duckdb_enum_dictionary_size(logical);
     for (uint32_t i = 0; i < n; ++i) {
-        char* value = duckdb_enum_dictionary_value(logical, i);
-        nb::str label(value);
-        duckdb_free(value);
-        out.append(label);
+        out.append(take_duckdb_string(duckdb_enum_dictionary_value(logical, i)));
     }
     return out;
 }

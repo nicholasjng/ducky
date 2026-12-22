@@ -167,10 +167,12 @@ std::vector<ArrowArray> collect_arrow(duckdb_v2_connection_handle con,
                 auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
                 do {
                     ArrowArray array{};
+                    ArrayRelease guard{&array};
                     code = duckdb_v2_arrow_result_step(result, &array, &status, err.out());
                     if (code != DUCKDB_V2_ERROR_NONE) break;
                     if (status == DUCKDB_V2_RESULT_STEP_STATUS_CHUNK) {
                         arrays.push_back(array);
+                        array.release = nullptr;
                     } else if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
                         // Bounded, and woken when a task completes.
                         duckdb_v2_arrow_result_wait(result, nullptr);
@@ -219,11 +221,13 @@ void state_ref_destroy(void* ptr) {
 }
 
 void state_ref_create(void*, duckdb_v2_opaque* data, idx_t* size_bytes,
-                      duckdb_v2_error_info_handle*) {
-    auto state = std::make_shared<DatabaseState>();
-    *data = duckdb_v2_opaque{new std::shared_ptr<DatabaseState>(std::move(state)),
-                             &state_ref_destroy, nullptr};
-    *size_bytes = 0;  // pinned: the functions on the instance borrow from it
+                      duckdb_v2_error_info_handle* err) {
+    report(err, [&] {
+        auto state = std::make_shared<DatabaseState>();
+        *data = duckdb_v2_opaque{new std::shared_ptr<DatabaseState>(std::move(state)),
+                                 &state_ref_destroy, nullptr};
+        *size_bytes = 0;  // pinned: the functions on the instance borrow from it
+    });
 }
 
 // The state of the instance's database, made by the first connection to it.

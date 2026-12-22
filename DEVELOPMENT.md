@@ -67,6 +67,22 @@ uv run --no-sync ty check src/ducky tests
 uvx prek run --all-files
 ```
 
+### Memory checks
+
+Run each workload in a fresh process on macOS or Linux. The NumPy and Arrow
+cases deliberately fail after several chunks to exercise native cleanup.
+
+```sh
+for workload in numpy arrow epochs queries cancel; do
+    .venv/bin/python scripts/check_memory.py "$workload" --block 40
+done
+```
+
+The first sample follows warmup. Each subsequent sample adds one block of
+iterations. The queries case executes 100 queries per iteration. Peak RSS
+includes the interpreter and allocator caches. Look for sustained growth
+across blocks, allowing for differences in startup costs between workloads.
+
 ## Symbols
 
 The extension module exports only `PyInit__core`, so another DuckDB in the

@@ -46,6 +46,9 @@ inline duckdb_vector array_leaf(duckdb_vector v, const ArrayLayout& layout) {
     return v;
 }
 
+// Takes ownership of a C API string, even when Python conversion raises.
+nb::str take_duckdb_string(char* value);
+
 // `name` is for the error other types raise.
 nb::list enum_categories(duckdb_logical_type logical, const std::string& name);
 
