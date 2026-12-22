@@ -165,6 +165,14 @@ const StructDtypes& struct_dtypes() {
     });
 }
 
+HostArray host_array(nb::handle value, const char* role) {
+    HostArray array;
+    if (!nb::try_cast(value, array)) {
+        throw DuckyError(std::string("ducky: ") + role + " requires a CPU array");
+    }
+    return array;
+}
+
 const TypeSpec* typespec_for(duckdb_type type) {
     for (const TypeSpec& t : kTypes) {
         if (t.type == type) return &t;

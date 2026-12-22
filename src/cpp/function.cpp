@@ -183,7 +183,7 @@ void store_udf_result(const UDFContext* ctx, const nb::object& result,
     // nb::c_contig is load-bearing: the memcpy below reads straight off arr.data().
     // A strided return (a slice such as `big[::2]`) would otherwise be copied out wrong.
     // nanobind materializes a contiguous copy when needed.
-    auto arr = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(values_obj);
+    auto arr = host_array(values_obj, "UDF output");
     if (arr.ndim() != 1 || arr.shape(0) != m) {
         throw DuckyError("ducky: UDF returned an array of shape != (" + std::to_string(m) + ",)");
     }
@@ -207,14 +207,15 @@ void store_udf_result(const UDFContext* ctx, const nb::object& result,
     }
 
     if (mask_obj) {
-        auto mask = nb::cast<nb::ndarray<nb::numpy, nb::ro, nb::c_contig>>(mask_obj);
+        auto mask = host_array(mask_obj, "UDF mask");
         if (mask.ndim() != 1 || mask.shape(0) != m) {
             throw DuckyError("ducky: UDF mask shape != (" + std::to_string(m) + ",)");
         }
         nb::dlpack::dtype mdt = mask.dtype();
         // uint8 and bool are both 8-bit unsigned in DLPack (code=1, bits=8).
-        if (mdt.bits != 8 || (mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
-                              mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))) {
+        if (mdt.bits != 8 || mdt.lanes != 1 ||
+            (mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
+             mdt.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))) {
             throw DuckyError("ducky: UDF mask must be uint8 or bool");
         }
         const uint8_t* valid = static_cast<const uint8_t*>(mask.data());

@@ -581,3 +581,11 @@ def test_replacing_a_function_replans_on_other_connections(con):
     con.create_function("f", lambda a: a + 10, ["BIGINT"], "BIGINT")
     assert cur.sql("SELECT f(1)").fetchall() == [(11,)]
     assert prepared.execute().fetchall() == [(11,)]
+
+
+def test_udf_strided_cpu_values_and_mask(con):
+    def reverse(x):
+        return x[::-1], (x > 0)[::-1]
+
+    con.create_function("reverse_rows", reverse, ["BIGINT"], "BIGINT")
+    assert con.sql("SELECT reverse_rows(i) FROM range(3) t(i)").fetchall() == [(2,), (1,), (None,)]
