@@ -43,6 +43,17 @@ const nb::module_& aio() {
 template <typename Cls, typename Src>
 void def_conversions(Cls& cls, Src src) {
     cls.def(
+        "pl",
+        [](nb::object self, const std::string& query, nb::object parameters, bool lazy) {
+            return conversions().attr("pl_query")(self, query, parameters, lazy);
+        },
+        "query"_a, "parameters"_a = nb::none(), nb::kw_only(), "lazy"_a = false,
+        nb::sig("def pl(self, query: str, parameters: list | tuple | "
+                "dict[str, typing.Any] | None = None, *, lazy: bool = False) -> "
+                "polars.DataFrame | polars.LazyFrame"),
+        "Run one statement into Polars without replacing the current result. "
+        "SQL runs immediately even with lazy=True.");
+    cls.def(
         "arrow", [src](nb::object self) { return conversions().attr("arrow")(src(self)); },
         nb::sig("def arrow(self) -> pyarrow.Table"), "Return the result as a pyarrow.Table.");
     cls.def(

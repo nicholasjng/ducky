@@ -1,7 +1,6 @@
 """Measure Ducky's result and direct Arrow paths to the same Polars frame."""
 
 import mew
-import polars as pl
 from _bench_fixtures import SIZES, arrow_table
 
 import ducky
@@ -27,7 +26,7 @@ def bench_polars_path(state: mew.State, n: int, path: str):
             return con.execute(query).pl()
 
         def direct():
-            return pl.from_arrow(con.arrow(query))
+            return con.pl(query)
 
         a, b = result(), direct()
         assert a.schema == b.schema

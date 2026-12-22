@@ -140,7 +140,7 @@ mew run benchmarks/bench_polars.py --random-interleaving --repetitions 5
 
 The Polars cases check schema, shape and values before timing. Both paths
 include the query. `result` uses `con.execute(query).pl()` and `direct` uses
-`polars.from_arrow(con.arrow(query))`.
+`con.pl(query)`. The engine comparison also uses `con.pl(query)` for Ducky.
 
 For an ownership comparison, keep the benchmark files fixed and switch only
 the installed Ducky build. Use a fresh output name per revision and append

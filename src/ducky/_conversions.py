@@ -17,11 +17,13 @@ if TYPE_CHECKING:
     from ._core import Chunk
 
 
-class ArrowSource(Protocol):
+class _ArrowStream(Protocol):
     """An object implementing the Arrow C stream interface."""
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any: ...
 
+
+class ArrowSource(_ArrowStream, Protocol):
     def _arrow_chunk_stream(self) -> Any: ...
 
 
@@ -97,7 +99,26 @@ def df(source: ArrowSource) -> pd.DataFrame:
     return arrow(source).to_pandas()
 
 
-def pl(source: ArrowSource, lazy: bool = False) -> polars.DataFrame | polars.LazyFrame:
+class _PolarsStream:
+    """Expose the single collected stream through the Arrow PyCapsule protocol."""
+
+    def __init__(self, capsule: Any) -> None:
+        self._capsule = capsule
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+        return self._capsule
+
+
+def pl_query(
+    con: _CollectedArrowSource, query: str, parameters: Any = None, lazy: bool = False
+) -> polars.DataFrame | polars.LazyFrame:
+    """Collect directly into Polars without disturbing the current cursor."""
+    import polars  # noqa: F401  Check availability before SQL can have side effects.
+
+    return pl(_PolarsStream(con._arrow_collected_stream(query, parameters, 1_000_000)), lazy)
+
+
+def pl(source: _ArrowStream, lazy: bool = False) -> polars.DataFrame | polars.LazyFrame:
     """Return ``source`` as a polars ``DataFrame`` (or ``LazyFrame`` if ``lazy``)."""
     import polars
 
