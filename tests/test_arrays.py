@@ -281,3 +281,26 @@ def test_sparse_folds_across_chunks(con):
     assert sum(len(f["i"]) for f in folds) == 5000
     np.testing.assert_array_equal(folds[512]["i"], np.arange(1, 10000, 4))
     np.testing.assert_array_equal(folds[1024]["i"], np.arange(2, 10000, 4))
+
+
+@pytest.mark.parametrize("kind", ["TINYINT", "SMALLINT", "INTEGER", "BIGINT"])
+@pytest.mark.parametrize("unsigned", [False, True])
+def test_fold_integer_widths(con, kind, unsigned):
+    dtype = "U" + kind if unsigned else kind
+    extra = 2**64 - 1 if dtype == "UBIGINT" else 3 if unsigned else -1
+    result = con.sql(f"""
+        SELECT k::{dtype} AS bucket, x FROM
+        (VALUES (NULL, 0), (0, 1), (2, 2), ({extra}, 3)) t(k,x)
+    """)
+    left, right = result.to_numpy_folds("bucket", [-2, 1, 3])
+    assert left["x"].tolist() == ([1] if unsigned else [1, 3])
+    assert right["x"].tolist() == [2]
+
+
+def test_fold_rejects_noninteger_before_read(con):
+    import ducky
+
+    rows = con.sql("SELECT 1.5::DOUBLE AS k")
+    with pytest.raises(ducky.Error, match="integer"):
+        rows.to_numpy_folds("k", [0, 2])
+    assert rows.fetchone() == (1.5,)

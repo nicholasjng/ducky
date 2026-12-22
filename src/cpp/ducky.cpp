@@ -238,7 +238,7 @@ void bind_result(nb::module_& m) {
                      "list[dict[str, numpy.ndarray]]"),
              "Drain into one dict of arrays per range ``bounds[k] <= bucket < bounds[k + 1]`` of "
              "the\n"
-             "BIGINT column ``bucket``. ``groups`` stacks columns of one type into matrices.",
+             "integer column ``bucket``. ``groups`` stacks columns of one type into matrices.",
              nb::lock_self())
         .def(
             "to_numpy", &Result::to_numpy, "columns"_a = nb::none(),
