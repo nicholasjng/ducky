@@ -126,3 +126,23 @@ differ, so timings include engine and binding differences.
 the additional observations for the four repeated cases. A positive
 delta means Ducky took longer. See the [benchmark commands](../benchmarks/README.md#bindings-and-result-ownership)
 to repeat the measurements.
+
+## Direct Polars follow-up
+
+The new `con.pl(query)` collects the Arrow stream directly into Polars.
+The earlier measurements above used a PyArrow intermediate for the
+experimental direct path. The engine benchmark now uses the public
+`con.pl(query)` method for Ducky and keeps `con.sql(query).pl()` for DuckDB.
+
+| Rows | Ducky result | Ducky direct | Direct vs duckdb-python |
+|---:|---:|---:|---:|
+| 10k | 110 µs | 108 µs | −46.0% |
+| 100k | 246 µs | 250 µs | −31.4% |
+| 1M | 1.712 ms | 0.986 ms | −16.1% |
+
+Ducky timings are medians of five randomly interleaved repetitions of
+`bench_polars.py`. The last column comes from a separate mew real-time
+comparison of `bench_select_pl` over three rounds with two repetitions each.
+At 1M rows the direct path cut time by 42% within Ducky. Both paths were
+close at smaller sizes. These timings cover three numeric columns. Tests
+also check correctness for nullable strings, lists, structs and empty results.

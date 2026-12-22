@@ -35,6 +35,16 @@ table = con.sql("SELECT * FROM t").arrow()
 frame = con.sql("SELECT * FROM t").df()
 ```
 
+### Polars
+
+With Polars installed, use `con.pl("SELECT * FROM t WHERE id > ?", [1])` to
+collect one statement directly through the Arrow C stream interface. This
+works without PyArrow and leaves the current result in place. To consume
+the remaining rows of an existing result, use `result.pl()` or `con.pl()`.
+
+With `lazy=True`, SQL still runs immediately. The returned Polars
+`LazyFrame` defers subsequent Polars operations.
+
 ### SQL scripts
 
 `execute()`, `sql()` and its alias `query()` accept several statements. DuckDB

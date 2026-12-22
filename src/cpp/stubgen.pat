@@ -3,15 +3,31 @@
 # Each .def has a single signature string, so methods whose return type
 # depends on a boolean argument get their ``@typing.overload`` variants here.
 
-pl:
+Connection\.pl$:
     \from typing import overload, Literal
     \import polars
     @overload
     def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
     @overload
     def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
-    def pl(self, lazy: bool = False) -> polars.DataFrame | polars.LazyFrame:
-        \doc
+    @overload
+    def pl(self, lazy: bool) -> polars.DataFrame | polars.LazyFrame: ...
+    @overload
+    def pl(self, query: str, parameters: list | tuple | dict[str, Any] | None = None, *, lazy: Literal[False] = False) -> polars.DataFrame: ...
+    @overload
+    def pl(self, query: str, parameters: list | tuple | dict[str, Any] | None = None, *, lazy: Literal[True]) -> polars.LazyFrame: ...
+    @overload
+    def pl(self, query: str, parameters: list | tuple | dict[str, Any] | None = None, *, lazy: bool) -> polars.DataFrame | polars.LazyFrame: ...
+
+Result\.pl$:
+    \from typing import overload, Literal
+    \import polars
+    @overload
+    def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
+    @overload
+    def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
+    @overload
+    def pl(self, lazy: bool) -> polars.DataFrame | polars.LazyFrame: ...
 
 # __exit__: the default ``types.TracebackType`` collides with Appender's
 # ``types`` property, which at class scope shadows the imported module.

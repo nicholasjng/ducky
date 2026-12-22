@@ -132,6 +132,12 @@ class Result:
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         """Export the result via the Arrow PyCapsule stream interface."""
 
+    @overload
+    def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
+    @overload
+    def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
+    @overload
+    def pl(self, lazy: bool) -> polars.DataFrame | polars.LazyFrame: ...
     def arrow(self) -> pyarrow.Table:
         """Return the result as a pyarrow.Table."""
 
@@ -140,13 +146,6 @@ class Result:
 
     def df(self) -> pandas.DataFrame:
         """Return the result as a pandas.DataFrame."""
-
-    @overload
-    def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
-    @overload
-    def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
-    def pl(self, lazy: bool = False) -> polars.DataFrame | polars.LazyFrame:
-        """Return the result as a polars DataFrame (or LazyFrame)."""
 
     def fetchnumpy(self) -> dict[str, numpy.ndarray]:
         """
@@ -436,6 +435,36 @@ class Connection:
         """The latest execute result. Raises if no query has run."""
 
     @overload
+    def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
+    @overload
+    def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
+    @overload
+    def pl(self, lazy: bool) -> polars.DataFrame | polars.LazyFrame: ...
+    @overload
+    def pl(
+        self,
+        query: str,
+        parameters: list | tuple | dict[str, Any] | None = None,
+        *,
+        lazy: Literal[False] = False,
+    ) -> polars.DataFrame: ...
+    @overload
+    def pl(
+        self,
+        query: str,
+        parameters: list | tuple | dict[str, Any] | None = None,
+        *,
+        lazy: Literal[True],
+    ) -> polars.LazyFrame: ...
+    @overload
+    def pl(
+        self,
+        query: str,
+        parameters: list | tuple | dict[str, Any] | None = None,
+        *,
+        lazy: bool,
+    ) -> polars.DataFrame | polars.LazyFrame: ...
+    @overload
     def arrow(self) -> pyarrow.Table:
         """Return the result as a pyarrow.Table."""
 
@@ -450,13 +479,6 @@ class Connection:
 
     def df(self) -> pandas.DataFrame:
         """Return the result as a pandas.DataFrame."""
-
-    @overload
-    def pl(self, lazy: Literal[False] = False) -> polars.DataFrame: ...
-    @overload
-    def pl(self, lazy: Literal[True]) -> polars.LazyFrame: ...
-    def pl(self, lazy: bool = False) -> polars.DataFrame | polars.LazyFrame:
-        """Return the result as a polars DataFrame (or LazyFrame)."""
 
     def fetchnumpy(self) -> dict[str, numpy.ndarray]:
         """

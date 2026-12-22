@@ -48,7 +48,7 @@ class _Ducky:
         return con.arrow(query)
 
     def to_polars(self, con: Any, query: str) -> Any:
-        return con.execute(query).pl()
+        return con.pl(query)
 
     def to_numpy(self, con: Any, query: str) -> Any:
         """Chunk-direct concatenation into NumPy arrays."""
