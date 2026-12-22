@@ -25,6 +25,8 @@ class V2Prepared {
     // `query` must hold exactly one statement.
     V2Prepared(duckdb_v2_connection_handle con, const std::string& query);
 
+    V2Prepared(duckdb_v2_connection_handle con, V2SqlStatement parsed);
+
     duckdb_v2_prepared_statement_handle get() const { return prepared_.get(); }
     DUCKDB_V2_STATEMENT_TYPE type() const { return type_; }
     // "1", "2", ... for positional parameters, the name for named ones.
@@ -47,6 +49,20 @@ class V2Prepared {
 // Resurfaces every 10 ms so a Python signal can interrupt the query.
 // The interrupted query ends as `execution` is destroyed.
 void drive(duckdb_v2_connection_handle con, Execution& execution);
+
+class StatementIterator {
+   public:
+    StatementIterator(duckdb_v2_connection_handle con, const std::string& sql);
+    V2SqlStatement next();
+    V2SqlStatement first();
+    V2SqlStatement single();
+
+   private:
+    V2StatementIterator statements_;
+};
+
+void run_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
+                   const std::string& prefix = "");
 
 // Runs one statement that returns nothing. Raises DuckDB's message after `prefix`.
 void run_statement(duckdb_v2_connection_handle con, const std::string& sql,

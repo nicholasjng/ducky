@@ -114,7 +114,7 @@ class Connection {
     class StatementLease {
        public:
         StatementLease(Connection& con, duckdb_v2_connection_handle connection,
-                       const std::string& query);
+                       const std::string& query, bool allow_script = false);
 
         const V2Prepared& get() const { return *stmt_; }
         // Only after the execution succeeded, so a statement that threw is destroyed, not cached.
@@ -123,6 +123,7 @@ class Connection {
        private:
         Connection& con_;
         const std::string& query_;
+        bool script_ = false;
         std::unique_ptr<V2Prepared> stmt_;
     };
     void maybe_emit_profile(duckdb_v2_connection_handle connection, const std::string& query);

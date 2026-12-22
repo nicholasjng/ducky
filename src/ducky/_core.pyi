@@ -341,17 +341,32 @@ class Connection:
         streaming: bool = False,
     ) -> Connection:
         """
-        Execute one statement and retain its result for fetch methods. Streaming results are
+        Run SQL and retain the final result. Parameters bind only to the last statement.
+        Earlier statements run under the current transaction mode. Streaming results are
         single-pass. Returns ``self``.
         """
 
     def executemany(self, query: str, parameters: Iterable[list | tuple | dict[str, Any]]) -> None:
         """Run once per parameter set and discard the results."""
 
-    def sql(self, query: str, streaming: bool = False) -> Result:
-        """Run a query and return its result directly."""
+    def sql(
+        self,
+        query: str,
+        streaming: bool = False,
+        *,
+        parameters: list | tuple | dict[str, Any] | None = None,
+    ) -> Result:
+        """
+        Run SQL and return the final result. Parameters bind only to the last statement.
+        """
 
-    def query(self, query: str, streaming: bool = False) -> Result:
+    def query(
+        self,
+        query: str,
+        streaming: bool = False,
+        *,
+        parameters: list | tuple | dict[str, Any] | None = None,
+    ) -> Result:
         """Alias for :meth:`sql`."""
 
     def _query(

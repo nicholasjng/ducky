@@ -35,6 +35,42 @@ table = con.sql("SELECT * FROM t").arrow()
 frame = con.sql("SELECT * FROM t").df()
 ```
 
+### SQL scripts
+
+`execute()`, `sql()` and its alias `query()` accept several statements. DuckDB
+parses the SQL, so semicolons in strings and comments are safe. Ducky drains
+intermediate results. Parameters and `streaming=True` apply to the final statement.
+
+```python
+result = con.sql(
+    """
+    CREATE TEMP TABLE observations AS SELECT * FROM range(100) r(i);
+    SELECT count(*) FROM observations WHERE i < $cutoff;
+    """,
+    parameters={"cutoff": 80},
+)
+assert result.fetchitem() == 80
+```
+
+**Scripts are not automatically atomic.** Execution stops on error. Earlier
+writes can already be committed, including when binding the final parameters
+fails. For transactional writes, use the same connection throughout.
+
+```python
+con.execute("BEGIN")
+try:
+    con.execute("DELETE FROM observations WHERE i < 10; INSERT INTO observations VALUES (?)", [100])
+    con.execute("COMMIT")
+except Exception:
+    con.execute("ROLLBACK")
+    raise
+```
+
+Ducky parses one statement ahead to identify the final result. Run `LOAD`
+separately when the next statement needs syntax from that extension.
+`prepare()`, `executemany()`, `aexecute()` and direct `con.arrow()` calls take
+one statement. To convert a script's final result, use `con.sql(script).arrow()`.
+
 ## Filesystems
 
 `register_filesystem` serves an [fsspec](https://filesystem-spec.readthedocs.io)
