@@ -137,6 +137,53 @@ even when `include` omits a field.
   Saved categories must be strings, booleans or finite numbers. Cast other category
   expressions to `VARCHAR` before fitting if you plan to save them.
 
+### Chronological splits and backtesting
+
+Use the **target timestamp** for `order_by`. For a single evaluation, pass this
+split to `dataset`, `stream` or `pipeline.fit` as `split=holdout`.
+
+```python
+holdout = ducky.temporal_split(
+    order_by="ts", train_until="2024-01-01", val_until="2025-01-01", gap="1 day"
+)
+```
+
+Training ends before January 1, 2024. Validation runs from January 2 through
+December 31. Test starts January 2, 2025. Omit `val_until` to validate on all
+remaining rows after the gap. Set `train_from` to bound the training history.
+NULL times are excluded. Equal timestamps stay together. For reproducible
+ordering within ties, pass a unique `key=` to the reader. Unshuffled reads
+are chronological within each shard.
+
+For repeated forecasts, fit a fresh pipeline at each cutoff. Here the table
+`observations` has a timestamp `ts`, a known predictor `lag_1` and an outcome `y`.
+
+```python
+spec = ducky.pipeline(fields={
+    "x": ducky.vector("lag_1", standardize=True),
+    "y": ducky.vector("y"),
+})
+for window in ducky.walk_forward(
+    order_by="ts", start="2023-01-01", stop="2025-01-01",
+    train="365 days", validation="30 days", step="30 days",
+):
+    fitted = spec.fit("observations", split=window, con=con)
+    rows = fitted.dataset("observations", split=window, con=con)
+    train, val = rows["train"], rows["val"]
+    # Fit your model on train and score it on val before advancing.
+```
+
+- Each range includes its start and excludes its end. Only windows ending
+  by `stop` are yielded. Missing observations can still leave a fold empty.
+- Training expands by default. Set `expanding=False` for a rolling window.
+  The step defaults to the validation width. A shorter step repeats some targets.
+- Use integer indices for calendar months. With dates or ISO timestamps,
+  integers mean days. Durations also accept `timedelta` or whole weeks, days,
+  hours, minutes or seconds as strings. Aware boundaries use UTC elapsed time.
+- Compute causal lags in a table or view before splitting. A lag of one row
+  assumes the previous outcome is available at prediction time. For a single
+  forecast covering all 30 days, avoid lags that need outcomes from those days.
+
 ### Examples
 
 [Train a tiny language model with Ducky](notes/language-model-plan.md) walks through
@@ -147,6 +194,9 @@ a capacity decision with unequal shortage and surplus costs. Run
 `python examples/air_passengers.py` with Ducky and NumPy installed. The data is bundled.
 SQL computes lagged features before `to_numpy_folds` splits by target year, preserving
 history across split boundaries. Each forecast uses actuals through the previous month.
+The fixed regression trains through 1956 and reserves 1957–58 for capacity calibration.
+The walk-forward regression starts with data through 1958 and refits monthly.
+Their MAE comparison reflects both the extra history and the refitting schedule.
 
 [Fitted forecast](examples/fitted_forecast.py) predicts those same 24 months from
 December 1958 using only the calendar. It saves the preprocessing and model,
