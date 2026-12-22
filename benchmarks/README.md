@@ -120,3 +120,42 @@ short-run improvement. Sustained Metal throughput reached 5.39 million targets/s
 versus 6.07 million resident. A single plain tensor run peaked at 247 MiB RSS,
 including setup. The SQL-only window case varied from 14.97 to 16.19 ms across
 follow-up runs, compared with 15.62 ms before. It bypasses the stream code.
+
+## Bindings and result ownership
+
+[December 2026 measurements and profiling priorities](../notes/benchmark-pass.md)
+cover the two engine versions, the stabilisation changes and the training loader.
+
+Run the shared cases in separate processes so each binding loads its own
+DuckDB. The runner pools rounds with `mew compare`. Nine additional Ducky
+cases have no duckdb-python counterpart and are excluded from that comparison.
+
+```sh
+export PATH="$PWD/.venv/bin:$PATH"
+python benchmarks/run_vs_duckdb.py --rounds 3
+python benchmarks/run_vs_duckdb.py --rounds 2 -r 3 \
+    -k 'bench_(select_(pl|arrow_reader|iter_batches)\[n=1000000\]|connect$)'
+mew run benchmarks/bench_polars.py --random-interleaving --repetitions 5
+```
+
+The Polars cases check schema, shape and values before timing. Both paths
+include the query. `result` uses `con.execute(query).pl()` and `direct` uses
+`polars.from_arrow(con.arrow(query))`.
+
+For an ownership comparison, keep the benchmark files fixed and switch only
+the installed Ducky build. Use a fresh output name per revision and append
+each round to that file. Alternate which revision runs first.
+
+```sh
+mew run benchmarks/bench_lifetime.py benchmarks/bench_engine.py \
+    -k 'bench_(result|prepared_result|pending_result|chunk_view|execute_bound$|select_to_numpy\[n=1000000\]|select_iter_batches\[n=1000000\])' \
+    --repetitions 2 --append -o /tmp/before.jsonl
+mew run benchmarks/bench_engine.py -k 'bench_(connect$|select_pl\[n=1000000\])' \
+    --repetitions 2 --append -o /tmp/before.jsonl
+# Repeat both commands with the other build and /tmp/after.jsonl.
+mew compare --metric real_time /tmp/before.jsonl /tmp/after.jsonl
+```
+
+The lifetime cases use a single DuckDB thread and a warm connection. Pending
+results are driven synchronously to exclude event loop scheduling. The shared
+engine cases use default thread settings.
