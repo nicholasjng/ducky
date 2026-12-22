@@ -42,14 +42,14 @@ parses the SQL, so semicolons in strings and comments are safe. Ducky drains
 intermediate results. Parameters and `streaming=True` apply to the final statement.
 
 ```python
-result = con.sql(
+count = con.sql(
     """
     CREATE TEMP TABLE observations AS SELECT * FROM range(100) r(i);
     SELECT count(*) FROM observations WHERE i < $cutoff;
     """,
     parameters={"cutoff": 80},
-)
-assert result.fetchitem() == 80
+).fetchitem()
+assert count == 80
 ```
 
 **Scripts are not automatically atomic.** Execution stops on error. Earlier
@@ -68,8 +68,26 @@ except Exception:
 
 Ducky parses one statement ahead to identify the final result. Run `LOAD`
 separately when the next statement needs syntax from that extension.
-`prepare()`, `executemany()`, `aexecute()` and direct `con.arrow()` calls take
-one statement. To convert a script's final result, use `con.sql(script).arrow()`.
+`prepare()`, `executemany()` and direct `con.arrow()` calls take one statement.
+To convert a script's final result, use `con.sql(script).arrow()`.
+
+Async calls follow the same rules. The connection stays with one script
+until its final result is ready or cancellation cleanup completes.
+
+```python
+async def count_before(con, cutoff):
+    result = await con.asql(
+        "CREATE OR REPLACE TEMP TABLE events AS FROM range(100) r(i); "
+        "SELECT count(*) FROM events WHERE i < ?",
+        parameters=[cutoff],
+    )
+    return result.fetchitem()
+```
+
+`await con.aexecute(script, params)` and `await pool.aexecute(script, params)`
+also return the last result. Cancellation stops pending work. Earlier commits
+remain in effect. For explicit transactions, borrow one connection and roll
+back on failure or cancellation before returning it to the pool.
 
 ### Fixed-size arrays from Python
 

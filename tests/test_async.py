@@ -169,3 +169,99 @@ async def test_drain_during_materialize(con):
     with pytest.raises(ducky.Error, match=r"interrupted|consumed"):
         await task
     assert con.sql("SELECT 1").fetchitem() == 1
+
+
+async def test_script_streams_only_final_statement(con):
+    rows = await con.asql(
+        """
+        CREATE TEMP TABLE t AS SELECT i FROM range(5000) r(i);
+        SELECT 'ignore;me' FROM range(50000);
+        SELECT i + $offset_value FROM t ORDER BY i;
+        """,
+        streaming=True,
+        parameters={"offset_value": 1},
+    )
+    assert rows.fetchall() == [(i,) for i in range(1, 5001)]
+
+
+async def test_script_repeats_and_binds_final_parameters(con):
+    con.execute("CREATE TABLE t(i INTEGER)")
+    script = "INSERT INTO t VALUES (1); SELECT count(*) + ? FROM t"
+    for count in (1, 2):
+        assert (await con.aexecute(script, [10])).fetchitem() == count + 10
+
+
+async def test_script_stops_on_error_and_preserves_transaction(con):
+    con.execute("CREATE TABLE t(i INTEGER)")
+    with pytest.raises(ducky.Error, match="abort here"):
+        await con.aexecute("BEGIN; INSERT INTO t VALUES (1); SELECT error('abort here'); COMMIT")
+    await con.aexecute("ROLLBACK")
+    assert (await con.asql("FROM t")).fetchall() == []
+
+
+async def test_cancel_script_prefix_before_write():
+    with ducky.connect(threads=2) as con:
+        con.execute("CREATE TABLE t(i INTEGER)")
+        task = asyncio.create_task(
+            con.aexecute("""
+            INSERT INTO t VALUES (1);
+            SELECT sum(i % 7) FROM range(10000000000) r(i);
+            INSERT INTO t VALUES (2)
+        """)
+        )
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await con.asql("FROM t")).fetchall() == [(1,)]
+
+
+def test_pending_script_materialize(con):
+    pending = con.make_pending("SELECT 1; SELECT 2; SELECT ? + 1", [41])
+    assert pending.materialize().fetchitem() == 42
+
+
+async def test_script_pool_stays_on_one_connection(con):
+    with con.pool(2) as pool:
+        script = "CREATE OR REPLACE TEMP TABLE items AS SELECT 40 AS i; SELECT i + ? FROM items"
+        results = await asyncio.gather(*(pool.aexecute(script, [i]) for i in range(6)))
+        assert [r.fetchitem() for r in results] == list(range(40, 46))
+
+
+async def test_script_final_binding_failure(con):
+    with pytest.raises(ducky.Error, match="unknown named parameter"):
+        await con.aexecute("SELECT 1; SELECT $a", {"b": 1})
+    assert (await con.asql("SELECT 1")).fetchitem() == 1
+
+
+async def test_second_cancellation_waits_for_drain(con, monkeypatch):
+    started = asyncio.Event()
+    draining = asyncio.Event()
+    release = asyncio.Event()
+    original = asyncio.to_thread
+
+    async def pause_drain(fn, *args, **kwargs):
+        if fn.__name__ == "execute_tasks":
+            started.set()
+        if fn.__name__ == "drain":
+            draining.set()
+            await release.wait()
+        return await original(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", pause_drain)
+    with con.pool(1) as pool:
+        task = asyncio.create_task(
+            pool.aexecute("SELECT sum(i % 7) FROM range(10000000000) t(i); SELECT 2")
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            await asyncio.wait_for(draining.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await pool.aexecute("SELECT 42")).fetchitem() == 42

@@ -756,7 +756,7 @@ nb::object Connection::arrow_streamed_stream(const std::string& query, nb::objec
 
 void Connection::finish_statement(const std::string& query, std::unique_ptr<V2Prepared> stmt,
                                   duckdb_v2_connection_handle connection, bool streaming) {
-    statement_cache_retire(query, std::move(stmt));
+    if (stmt) statement_cache_retire(query, std::move(stmt));
     // Skip streaming: its query has not finished, so the profile would reflect the previous query.
     if (!streaming) maybe_emit_profile(connection, query);
 }
@@ -768,7 +768,20 @@ PendingResult* Connection::make_pending(const std::string& query, nb::object par
     duckdb_v2_connection_handle con = handle->connection_v2;
 
     std::unique_ptr<V2Prepared> stmt = statement_cache_checkout(query);
-    if (!stmt) stmt = std::make_unique<V2Prepared>(con, query);
+    if (!stmt) {
+        StatementIterator statements(con, query);
+        auto first = statements.first();
+        if (auto next = statements.next()) {
+            statement_cache_clear();
+            auto script = std::make_unique<PendingScript>(
+                PendingScript{std::move(statements), std::move(next), std::move(parameters)});
+            auto execution = std::make_unique<Execution>(start_statement(con, first.get()),
+                                                         /*streaming=*/false, /*discard=*/true);
+            return new PendingResult(*this, std::move(handle), query, nullptr, std::move(execution),
+                                     streaming, std::move(script));
+        }
+        stmt = std::make_unique<V2Prepared>(con, std::move(first));
+    }
     auto execution =
         std::make_unique<Execution>(execute_prepared(con, *stmt, parameters), streaming);
     return new PendingResult(*this, std::move(handle), query, std::move(stmt), std::move(execution),

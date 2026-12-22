@@ -18,13 +18,20 @@ enum class PendingState : int { READY = 0, NOT_READY = 1, ERROR = 2, NO_TASKS = 
 
 class Connection;
 
+// The next statement may depend on objects created by the current one.
+struct PendingScript {
+    StatementIterator statements;
+    V2SqlStatement next;
+    nb::object parameters;
+};
+
 // Steppable, so ducky._aio can interleave a query with the event loop.
 class PendingResult {
    public:
     // `connection` must outlive it: the statement returns to its cache.
     PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle, std::string query,
                   std::unique_ptr<V2Prepared> stmt, std::unique_ptr<Execution> execution,
-                  bool streaming);
+                  bool streaming, std::unique_ptr<PendingScript> script = nullptr);
     ~PendingResult();
 
     PendingResult(const PendingResult&) = delete;
@@ -43,6 +50,7 @@ class PendingResult {
     // Requires mu_ and no GIL.
     PendingState run_locked(std::chrono::steady_clock::time_point deadline);
 
+    void advance_script();
     std::atomic<bool> cancelled_{false};
     std::mutex mu_;
     std::string error_;
@@ -53,6 +61,7 @@ class PendingResult {
     std::unique_ptr<RunningQuery> running_;
     std::string query_;
     bool streaming_;
+    std::unique_ptr<PendingScript> script_;
     std::unique_ptr<V2Prepared> stmt_;
     std::unique_ptr<Execution> execution_;
 };

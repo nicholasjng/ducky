@@ -65,7 +65,7 @@ class TakenRows {
 // Streamed rows run as they are fetched, so a streaming result settles at once.
 class Execution {
    public:
-    Execution(V2Result result, bool streaming);
+    Execution(V2Result result, bool streaming, bool discard = false);
     ~Execution();
 
     Execution(const Execution&) = delete;
@@ -87,6 +87,7 @@ class Execution {
     bool settled_;
     bool finished_ = false;
     bool retained_;
+    bool discard_;
     // v1 views, since the conversions still read v1 chunks.
     std::deque<duckdb_data_chunk> chunks_;
     V2Collection rows_;

@@ -54,7 +54,11 @@ async def _drive(pending: PendingResult) -> Result:
     except asyncio.CancelledError:
         # Drain off the event loop: it waits for the workers to stop.
         # Shielded, so a repeated cancellation can't abandon it half-way.
-        await asyncio.shield(asyncio.to_thread(pending.drain))
+        cleanup = asyncio.create_task(asyncio.to_thread(pending.drain))
+        while not cleanup.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+        cleanup.result()
         raise
     except KeyboardInterrupt:
         pending.drain()
@@ -70,9 +74,3 @@ async def aexecute(
     """Async driver behind :meth:`Connection.aexecute`."""
     async with _connection_turn(con):
         return await _drive(con.make_pending(query, parameters, streaming))
-
-
-async def asql(con: Connection, query: str, streaming: bool) -> Result:
-    """Async driver behind :meth:`Connection.asql`."""
-    async with _connection_turn(con):
-        return await _drive(con.make_pending(query, None, streaming))

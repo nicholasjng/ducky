@@ -157,6 +157,13 @@ void run_statement(duckdb_v2_connection_handle con, const std::string& sql,
 
 void run_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
                    const std::string& prefix) {
+    V2Result result = start_statement(con, stmt, prefix);
+    V2Error err;
+    err.check(drain(std::move(result), err.out()), prefix);
+}
+
+V2Result start_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_handle stmt,
+                         const std::string& prefix) {
     V2Error err;
     V2Result result;
     DUCKDB_V2_ERROR code;
@@ -166,8 +173,8 @@ void run_statement(duckdb_v2_connection_handle con, duckdb_v2_sql_statement_hand
         code = duckdb_v2_statement_execute(con, stmt, nullptr, nullptr, nullptr, 0, result.out(),
                                            err.out());
     }
-    if (code == DUCKDB_V2_ERROR_NONE) code = drain(std::move(result), err.out());
     err.check(code, prefix);
+    return result;
 }
 
 duckdb_v2_factory_handle connection_factory(duckdb_v2_connection_handle con) {

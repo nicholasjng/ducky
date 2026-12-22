@@ -575,7 +575,8 @@ duckdb_data_chunk TakenRows::scan() {
     return nullptr;
 }
 
-Execution::Execution(V2Result result, bool streaming) : result_(std::move(result)) {
+Execution::Execution(V2Result result, bool streaming, bool discard)
+    : result_(std::move(result)), discard_(discard) {
     // A statement without rows runs to its end anyway, since its count and schema need it.
     // So does one that expands into several, whose result type is not known yet.
     DUCKDB_V2_RESULT_TYPE type;
@@ -585,8 +586,8 @@ Execution::Execution(V2Result result, bool streaming) : result_(std::move(result
         type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT;
     // Its workers then run without waiting for each chunk to be taken.
     // Were it to fail, the result would stream, which reads the same rows.
-    retained_ =
-        !streaming && duckdb_v2_result_retain(result_.get(), nullptr) == DUCKDB_V2_ERROR_NONE;
+    retained_ = !discard && !streaming &&
+                duckdb_v2_result_retain(result_.get(), nullptr) == DUCKDB_V2_ERROR_NONE;
 }
 
 // The rows go before the result they were taken from.
@@ -620,7 +621,10 @@ bool Execution::run(std::chrono::steady_clock::time_point deadline,
         err.check(duckdb_v2_result_step(result_.get(), &chunk, &status, err.out()));
         switch (status) {
             case DUCKDB_V2_RESULT_STEP_STATUS_CHUNK:
-                chunks_.push_back(duckdb_v2_data_chunk_get_v1(chunk));
+                if (discard_)
+                    duckdb_v2_data_chunk_destroy(&chunk);
+                else
+                    chunks_.push_back(duckdb_v2_data_chunk_get_v1(chunk));
                 break;
             case DUCKDB_V2_RESULT_STEP_STATUS_FINISHED:
                 settled_ = finished_ = true;
