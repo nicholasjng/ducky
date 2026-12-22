@@ -16,6 +16,10 @@ namespace ducky {
 // "UNKNOWN" for a type this build does not name.
 const char* duckdb_type_name(duckdb_type type);
 
+// Host memcpy requires contiguous CPU memory, including for DLPack inputs.
+using HostArray = nb::ndarray<nb::ro, nb::c_contig, nb::device::cpu>;
+HostArray host_array(nb::handle value, const char* role);
+
 // A type whose values NumPy holds as they are stored.
 struct TypeSpec {
     const char* name;

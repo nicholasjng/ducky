@@ -308,3 +308,12 @@ def test_appender_close_waits_for_running_append(con):
     t.join()
     assert all("closed" in str(e) for e in errors)
     assert con.execute("SELECT count(*) FROM t").fetchitem() in (0, 2_000_000)
+
+
+def test_appender_strided_cpu_values_and_mask(con):
+    con.execute("CREATE TABLE t(i BIGINT)")
+    with con.appender("t") as app:
+        values = np.arange(6, dtype=np.int64)[::2]
+        mask = np.array([0, 0, 1, 0, 1, 0], dtype=np.uint8)[::2]
+        app.append_columns({"i": values}, masks={"i": mask})
+    assert con.sql("FROM t").fetchall() == [(None,), (2,), (4,)]

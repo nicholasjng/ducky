@@ -117,8 +117,6 @@ TableIntrospection introspect_table(duckdb_v2_connection_handle con,
 }
 
 // Checking the dtype by hand gives better errors than nanobind's templated reject.
-using AnyArray = nb::ndarray<nb::ro, nb::c_contig>;
-
 bool dtype_eq(nb::dlpack::dtype a, nb::dlpack::dtype b) {
     return a.code == b.code && a.bits == b.bits && a.lanes == b.lanes;
 }
@@ -583,9 +581,9 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
     idx_t n_cols = type_ids_.size();
     if (columns.size() == 0) return;
 
-    std::vector<AnyArray> col_arrays(n_cols);
+    std::vector<HostArray> col_arrays(n_cols);
     std::vector<bool> col_present(n_cols, false);
-    std::vector<AnyArray> mask_arrays(n_cols);
+    std::vector<HostArray> mask_arrays(n_cols);
     std::vector<bool> mask_present(n_cols, false);
 
     int64_t n_rows = -1;
@@ -593,7 +591,7 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
     for (auto [key, val] : columns) {
         std::string name = nb::cast<std::string>(key);
         idx_t idx = resolve(name);
-        AnyArray arr = nb::cast<AnyArray>(val);
+        HostArray arr = host_array(val, "append_columns");
         if (arr.ndim() != 1) {
             throw DuckyError("ducky: column '" + name + "' must be 1-D, got " +
                              std::to_string(arr.ndim()) + "-D");
@@ -630,10 +628,10 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
                 throw DuckyError("ducky: mask for '" + name +
                                  "' has no matching entry in `columns`");
             }
-            AnyArray m = nb::cast<AnyArray>(val);
+            HostArray m = host_array(val, "appender mask");
             nb::dlpack::dtype mdt = m.dtype();
             // Wider unsigned dtypes share the uint8 type code and would be misread bytewise.
-            if (m.ndim() != 1 || mdt.bits != 8 ||
+            if (m.ndim() != 1 || mdt.bits != 8 || mdt.lanes != 1 ||
                 (mdt.code != nb::dtype<bool>().code && mdt.code != nb::dtype<uint8_t>().code)) {
                 throw DuckyError("ducky: mask for '" + name + "' must be 1-D bool/uint8");
             }
@@ -682,8 +680,8 @@ void Appender::append_columns(nb::dict columns, nb::object masks) {
 }
 
 void Appender::append_column_slices(const std::vector<idx_t>& present,
-                                    const std::vector<AnyArray>& arrays,
-                                    const std::vector<AnyArray>& masks,
+                                    const std::vector<HostArray>& arrays,
+                                    const std::vector<HostArray>& masks,
                                     const std::vector<bool>& mask_present, int64_t n_rows) {
     idx_t vec_size = duckdb_vector_size();
     std::vector<duckdb_logical_type> types;

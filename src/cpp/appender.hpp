@@ -13,6 +13,7 @@
 #include "database.hpp"
 #include "duckdb.h"
 #include "nb.hpp"
+#include "types.hpp"
 
 namespace ducky {
 
@@ -45,8 +46,8 @@ class Appender {
    private:
     std::unique_lock<std::mutex> lock_open();
     void append_column_slices(const std::vector<idx_t>& present,
-                              const std::vector<nb::ndarray<nb::ro, nb::c_contig>>& arrays,
-                              const std::vector<nb::ndarray<nb::ro, nb::c_contig>>& masks,
+                              const std::vector<HostArray>& arrays,
+                              const std::vector<HostArray>& masks,
                               const std::vector<bool>& mask_present, int64_t n_rows);
     void check_state(duckdb_state state, const char* what);
 
