@@ -31,7 +31,7 @@ jobs:
         env:
           CC: gcc
           CXX: g++
-        run: DUCKY_ASAN=1 uv sync --frozen --group dev --reinstall-package=ducky
+        run: DUCKY_ASAN=1 uv sync --frozen --group test --reinstall-package=ducky
 
       # libstdc++ must be preloaded alongside libasan.
       - name: Run tests under AddressSanitizer
