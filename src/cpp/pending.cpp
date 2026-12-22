@@ -12,47 +12,45 @@ PendingResult::PendingResult(Connection& connection, std::shared_ptr<DuckDBHandl
                              std::string query, std::unique_ptr<V2Prepared> stmt,
                              std::unique_ptr<Execution> execution, bool streaming,
                              std::unique_ptr<PendingScript> script)
-    : connection_(connection),
-      handle_(std::move(handle)),
-      running_(std::make_unique<RunningQuery>(*handle_)),
+    : active_{nb::find(connection), std::move(handle), std::move(script), std::move(stmt),
+              std::move(execution)},
+      connection_(connection),
+      running_(std::make_unique<RunningQuery>(*active_.handle)),
       query_(std::move(query)),
-      streaming_(streaming),
-      script_(std::move(script)),
-      stmt_(std::move(stmt)),
-      execution_(std::move(execution)) {}
+      streaming_(streaming) {}
 
 PendingResult::~PendingResult() {
-    if (execution_) {
+    if (active_.execution) {
         ScopedGilRelease release;
-        execution_.reset();
+        active_.execution.reset();
     }
 }
 
 void PendingResult::advance_script() {
     // A close between statements has no active query to interrupt.
     if (connection_.closed()) throw DuckyError("ducky: connection is closed");
-    auto con = handle_->connection_v2;
-    auto current = std::move(script_->next);
-    script_->next = script_->statements.next();
+    auto con = active_.handle->connection_v2;
+    auto current = std::move(active_.script->next);
+    active_.script->next = active_.script->statements.next();
     if (cancelled_.load()) throw DuckyError(kInterrupted);
-    if (script_->next) {
-        execution_ = std::make_unique<Execution>(start_statement(con, current.get()),
-                                                 /*streaming=*/false, /*discard=*/true);
+    if (active_.script->next) {
+        active_.execution = std::make_unique<Execution>(start_statement(con, current.get()),
+                                                        /*streaming=*/false, /*discard=*/true);
     } else {
-        stmt_ = std::make_unique<V2Prepared>(con, std::move(current));
+        active_.stmt = std::make_unique<V2Prepared>(con, std::move(current));
         if (cancelled_.load()) throw DuckyError(kInterrupted);
         nb::gil_scoped_acquire gil;
-        execution_ = std::make_unique<Execution>(execute_prepared(con, *stmt_, script_->parameters),
-                                                 streaming_);
+        active_.execution = std::make_unique<Execution>(
+            execute_prepared(con, *active_.stmt, active_.script->parameters), streaming_);
     }
 }
 
 PendingState PendingResult::run_locked(std::chrono::steady_clock::time_point deadline) {
-    if (!execution_) throw DuckyError("ducky: pending result already consumed");
+    if (!active_.execution) throw DuckyError("ducky: pending result already consumed");
     if (!error_.empty()) return PendingState::ERROR;
     try {
-        if (!execution_->run(deadline, &cancelled_)) return PendingState::NOT_READY;
-        if (!script_ || !script_->next) return PendingState::READY;
+        if (!active_.execution->run(deadline, &cancelled_)) return PendingState::NOT_READY;
+        if (!active_.script || !active_.script->next) return PendingState::READY;
         advance_script();
         return PendingState::NOT_READY;
     } catch (const DuckyError& e) {
@@ -88,7 +86,7 @@ std::string PendingResult::error() {
 }
 
 std::shared_ptr<Result> PendingResult::materialize() {
-    std::unique_ptr<Execution> execution;
+    Resources done;
     {
         nb::gil_scoped_release release;
         std::lock_guard<std::mutex> lock(mu_);
@@ -97,27 +95,29 @@ std::shared_ptr<Result> PendingResult::materialize() {
             state = run_locked(std::chrono::steady_clock::time_point::max());
         } while (state == PendingState::NOT_READY);
         if (state == PendingState::ERROR) throw DuckyError(error_);
-        execution = std::move(execution_);
+        done = std::move(active_);
         running_.reset();
     }
     {
         // As a query run by execute(): the statement returns to the cache, and the sink sees a
         // profile. Both are the Connection's, whose other methods hold its critical section.
-        nb::ft_object_guard guard(nb::find(connection_));
-        connection_.finish_statement(query_, script_ ? nullptr : std::move(stmt_),
-                                     handle_->connection_v2, streaming_);
+        nb::ft_object_guard guard(done.owner);
+        connection_.finish_statement(query_, done.script ? nullptr : std::move(done.stmt),
+                                     done.handle->connection_v2, streaming_);
     }
-    return std::make_shared<Result>(*execution, handle_);
+    return std::make_shared<Result>(*done.execution, done.handle);
 }
 
 void PendingResult::drain() {
     // Only the result belongs to us. A connection interrupt could hit the next query.
     // Ask an in-flight tick to yield, then let result destruction abort this statement.
     cancelled_.store(true);
+    Resources cancelled;
     nb::gil_scoped_release release;
     std::lock_guard<std::mutex> lock(mu_);
-    execution_.reset();
+    active_.execution.reset();
     running_.reset();
+    cancelled = std::move(active_);
 }
 
 }  // namespace ducky

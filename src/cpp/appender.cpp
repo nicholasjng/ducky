@@ -158,16 +158,16 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
         throw DuckyError(message);
     }
 
-    idx_t n_cols = duckdb_appender_column_count(handle_);
-    types_.reserve(n_cols);
-    type_ids_.reserve(n_cols);
-    for (idx_t i = 0; i < n_cols; ++i) {
-        duckdb_logical_type lt = duckdb_appender_column_type(handle_, i);
-        type_ids_.push_back(duckdb_get_type_id(lt));
-        types_.push_back(lt);  // ownership transferred
-    }
-
     try {
+        idx_t n_cols = duckdb_appender_column_count(handle_);
+        types_.reserve(n_cols);
+        type_ids_.reserve(n_cols);
+        for (idx_t i = 0; i < n_cols; ++i) {
+            duckdb_logical_type lt = duckdb_appender_column_type(handle_, i);
+            type_ids_.push_back(duckdb_get_type_id(lt));
+            types_.push_back(lt);  // ownership transferred
+        }
+
         TableIntrospection info =
             introspect_table(connection_->connection_v2, catalog, schema, table);
         if (info.names.size() != n_cols) {
@@ -177,17 +177,16 @@ Appender::Appender(Connection& connection, std::string table, std::optional<std:
         }
         names_ = std::move(info.names);
         has_default_ = std::move(info.has_default);
+        name_to_idx_.reserve(names_.size());
+        for (idx_t i = 0; i < static_cast<idx_t>(names_.size()); ++i) {
+            name_to_idx_.emplace(names_[i], i);
+        }
     } catch (...) {
         for (auto& lt : types_) duckdb_destroy_logical_type(&lt);
         types_.clear();
         ScopedGilRelease release;
         duckdb_appender_destroy(&handle_);
         throw;
-    }
-
-    name_to_idx_.reserve(names_.size());
-    for (idx_t i = 0; i < static_cast<idx_t>(names_.size()); ++i) {
-        name_to_idx_.emplace(names_[i], i);
     }
 }
 
@@ -255,8 +254,11 @@ void Appender::flush() {
 }
 
 void Appender::close() {
+    // Drop the database only after unlocking. Its callbacks can run Python destructors.
+    std::shared_ptr<DuckDBHandle> connection;
     auto lock = lock_releasing_gil(mu_);
     if (!handle_) return;
+    connection = std::move(connection_);
     // Best-effort: surface the close error, but always destroy.
     ScopedGilRelease release;
     duckdb_state state = duckdb_appender_close(handle_);
@@ -270,6 +272,8 @@ void Appender::close() {
     }
     duckdb_appender_destroy(&handle_);
     handle_ = nullptr;
+    for (auto& lt : types_) duckdb_destroy_logical_type(&lt);
+    types_.clear();
     if (state == DuckDBError) {
         throw DuckyError("ducky: appender close failed: " +
                          (error_message.empty() ? std::string("(no message)") : error_message));

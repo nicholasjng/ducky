@@ -28,7 +28,6 @@ struct PendingScript {
 // Steppable, so ducky._aio can interleave a query with the event loop.
 class PendingResult {
    public:
-    // `connection` must outlive it: the statement returns to its cache.
     PendingResult(Connection& connection, std::shared_ptr<DuckDBHandle> handle, std::string query,
                   std::unique_ptr<V2Prepared> stmt, std::unique_ptr<Execution> execution,
                   bool streaming, std::unique_ptr<PendingScript> script = nullptr);
@@ -54,16 +53,20 @@ class PendingResult {
     std::atomic<bool> cancelled_{false};
     std::mutex mu_;
     std::string error_;
-    Connection& connection_;
-    // Destroyed last, after the execution and then its statement.
-    std::shared_ptr<DuckDBHandle> handle_;
-    // Until the query has its result or is cancelled, so close() interrupts it.
+    // Move these together when consumed. Python references must be released
+    // with the GIL held and outside mu_, after the native query has ended.
+    struct Resources {
+        nb::object owner;
+        std::shared_ptr<DuckDBHandle> handle;
+        std::unique_ptr<PendingScript> script;
+        std::unique_ptr<V2Prepared> stmt;
+        std::unique_ptr<Execution> execution;
+    };
+    Resources active_;
+    Connection& connection_;  // valid while the resources keep owner alive
     std::unique_ptr<RunningQuery> running_;
     std::string query_;
     bool streaming_;
-    std::unique_ptr<PendingScript> script_;
-    std::unique_ptr<V2Prepared> stmt_;
-    std::unique_ptr<Execution> execution_;
 };
 
 }  // namespace ducky
