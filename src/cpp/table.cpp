@@ -18,11 +18,16 @@ namespace ducky {
 
 namespace {
 
+struct ColumnLayout {
+    DUCKDB_V2_LOGICAL_TYPE_ID leaf;
+    std::vector<idx_t> widths;
+};
+
 struct TableUDFContext {
     Kept factory;  // owned by the database's state, until this context goes
     std::vector<std::string> col_names;
     V2LogicalTypes col_types;
-    std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> col_type_ids;
+    std::vector<ColumnLayout> layouts;
 };
 
 struct TableUDFBindData {
@@ -148,7 +153,30 @@ int64_t micros_to_nanos(int64_t micros) {
     return micros * 1000;
 }
 
+ColumnLayout column_layout(duckdb_v2_logical_type_handle type) {
+    ColumnLayout layout;
+    V2Error e;
+    V2LogicalType child;
+    e.check(duckdb_v2_logical_type_get_id(type, &layout.leaf, e.out()));
+    while (layout.leaf == DUCKDB_V2_LOGICAL_TYPE_ID_ARRAY) {
+        const char* name = nullptr;
+        idx_t length = 0;
+        V2Value element, width;
+        e.check(duckdb_v2_logical_type_get_param(type, 0, &name, &length, element.out(), e.out()));
+        e.check(duckdb_v2_logical_type_get_param(type, 1, &name, &length, width.out(), e.out()));
+        int64_t size = 0;
+        e.check(duckdb_v2_value_get_bigint(width.get(), &size, e.out()));
+        layout.widths.push_back(static_cast<idx_t>(size));
+        e.check(duckdb_v2_value_get_type(element.get(), child.out(), e.out()));
+        type = child.get();
+        e.check(duckdb_v2_logical_type_get_id(type, &layout.leaf, e.out()));
+    }
+    return layout;
+}
+
 struct OutColumn {
+    std::unique_ptr<OutColumn> child;
+    idx_t width = 0;
     duckdb_v2_vector_handle vector = nullptr;
     void* data = nullptr;
     DUCKDB_V2_LOGICAL_TYPE_ID type = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
@@ -177,6 +205,22 @@ void write_bytes(OutColumn& col, idx_t row, const char* bytes, size_t size) {
 }
 
 void write_column_value(OutColumn& col, idx_t row, nb::handle val) {
+    if (col.child) {
+        // A NULL parent also needs NULL children, including for nested arrays.
+        if (val.is_none()) {
+            set_row_null(col.vector, col.validity, row);
+        } else if (!PySequence_Check(val.ptr()) || PyUnicode_Check(val.ptr()) ||
+                   PyBytes_Check(val.ptr()) || nb::len(val) != col.width) {
+            throw DuckyError("ducky: expected ARRAY of length " + std::to_string(col.width));
+        }
+        for (idx_t i = 0; i < col.width; ++i) {
+            if (val.is_none())
+                write_column_value(*col.child, row * col.width + i, val);
+            else
+                write_column_value(*col.child, row * col.width + i, val[i]);
+        }
+        return;
+    }
     if (val.is_none()) {
         set_row_null(col.vector, col.validity, row);
         return;
@@ -358,13 +402,19 @@ void table_main(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_h
 
         duckdb_v2_data_chunk_handle output = nullptr;
         e.check(duckdb_v2_data_source_exec_get_output_chunk(info, &output, e.out()));
-        size_t n_cols = ctx->col_type_ids.size();
+        size_t n_cols = ctx->layouts.size();
         std::vector<OutColumn> cols(n_cols);
         for (size_t c = 0; c < n_cols; ++c) {
-            OutColumn& col = cols[c];
-            col.type = ctx->col_type_ids[c];
-            e.check(duckdb_v2_data_chunk_get_vector(output, c, &col.vector, e.out()));
-            e.check(duckdb_v2_vector_get_data_mutable(col.vector, &col.data, e.out()));
+            OutColumn* col = &cols[c];
+            e.check(duckdb_v2_data_chunk_get_vector(output, c, &col->vector, e.out()));
+            for (idx_t width : ctx->layouts[c].widths) {
+                col->width = width;
+                col->child = std::make_unique<OutColumn>();
+                e.check(duckdb_v2_vector_get_child(col->vector, 0, &col->child->vector, e.out()));
+                col = col->child.get();
+            }
+            col->type = ctx->layouts[c].leaf;
+            e.check(duckdb_v2_vector_get_data_mutable(col->vector, &col->data, e.out()));
         }
 
         idx_t rows = 0;
@@ -435,17 +485,16 @@ void create_table_function(Connection& con, const std::string& name, nb::callabl
     for (auto item : cols) {
         std::string col_name = nb::cast<std::string>(item.first);
         V2LogicalType lt = v2_parse_type(types, nb::cast<std::string>(item.second));
-        DUCKDB_V2_LOGICAL_TYPE_ID tid = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-        err.check(duckdb_v2_logical_type_get_id(lt.get(), &tid, err.out()));
-        if (!table_output_type_supported(tid)) {
+        auto layout = column_layout(lt.get());
+        if (!table_output_type_supported(layout.leaf)) {
             throw DuckyError("ducky: table function '" + name + "': column '" + col_name +
                              "' has unsupported type " + v2_type_name(lt.get()) +
                              " (supported: BOOLEAN, [U]TINYINT..BIGINT, FLOAT, DOUBLE, VARCHAR, "
-                             "BLOB, DATE, TIME, TIMESTAMP[_S/MS/NS/TZ])");
+                             "BLOB, DATE, TIME, TIMESTAMP[_S/MS/NS/TZ] and fixed arrays of these)");
         }
         ctx->col_names.push_back(col_name);
         ctx->col_types.push_back(std::move(lt));
-        ctx->col_type_ids.push_back(tid);
+        ctx->layouts.push_back(std::move(layout));
     }
 
     const std::string failed = "ducky: failed to register table function '" + name + "': ";
