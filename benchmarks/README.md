@@ -1,10 +1,10 @@
 # Training data benchmarks
 
-Run from the repository root with the dev and bench dependency groups installed.
+Run from the repository root with the test and bench dependency groups installed.
 The training suite generates temporary Parquet shards locally. No model or corpus download is required.
 
 ```sh
-uv sync --group dev --group bench
+uv sync --group test --group bench
 export PATH="$PWD/.venv/bin:$PATH"
 mew run benchmarks/bench_training.py -t training --repetitions 5 -o /tmp/training.jsonl
 mew run benchmarks/bench_training.py -t workers --repetitions 5
