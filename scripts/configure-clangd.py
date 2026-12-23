@@ -14,7 +14,7 @@ BUILD_DIR = ROOT / "build" / "clangd"
 
 def main() -> None:
     if importlib.util.find_spec("nanobind") is None:
-        raise SystemExit("nanobind is missing; run: uv sync --group build")
+        raise SystemExit("nanobind is missing; run: uv sync --group lint")
 
     subprocess.run(
         [

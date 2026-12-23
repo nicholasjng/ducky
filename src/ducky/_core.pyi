@@ -458,11 +458,7 @@ class Connection:
     ) -> polars.LazyFrame: ...
     @overload
     def pl(
-        self,
-        query: str,
-        parameters: list | tuple | dict[str, Any] | None = None,
-        *,
-        lazy: bool,
+        self, query: str, parameters: list | tuple | dict[str, Any] | None = None, *, lazy: bool
     ) -> polars.DataFrame | polars.LazyFrame: ...
     @overload
     def arrow(self) -> pyarrow.Table:

@@ -50,13 +50,12 @@ git -C ext/duckdb diff -- <paths> > patches/NNNN-name.patch
 
 ## Stubs
 
-Normal builds generate `_core.pyi` in the build tree. Update or check the
-repository copy explicitly:
+Normal builds generate `_core.pyi` in the build tree. The `core-stub` prek hook
+rebuilds `_core` in `build/clangd` and updates the repository copy whenever the
+bindings change. Run it by hand with:
 
 ```sh
-build_dir="build/clangd"
-cmake --build "$build_dir" --target update_ducky_core_stub
-cmake --build "$build_dir" --target check_ducky_core_stub
+uvx prek run core-stub --all-files
 ```
 
 ## Checks
